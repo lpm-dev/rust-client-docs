@@ -304,6 +304,8 @@ Workspace installs use one `lpm.lock` at the root, with a separate dependency re
 Member-local commands update their own record.
 
 A recursive install commits the shared lockfile only after all selected projects succeed.
+When a member fails, the members that wait on it stop, and the command reports the member that failed first, with its own error code.
+A step that several members share reports its failure to each of them with the original error code.
 A successful migration also removes obsolete member lockfiles. A failure preserves those lockfiles.
 
 An interrupted or failed install can leave provisional `node_modules` changes.
@@ -316,7 +318,9 @@ Registry packages follow [registry routing](/docs/registries), including private
 Local directories, links, archives, and Git dependencies retain their own source identity.
 Packages with the same name and version can still refer to different sources.
 
-Declare source dependencies in `package.json`, then run `lpm install`. Explicit package arguments support `workspace:`. Alias, Git, local-path, and tarball version tokens are rejected.
+Declare source dependencies in `package.json`, then run `lpm install`. Explicit package arguments support `workspace:`. Alias, Git, local-path, tarball and catalog version tokens are rejected, and so are two arguments that ask for one package at different versions. Each exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error.
+
+A `file:`, `link:`, Git, GitHub or tarball-URL dependency that can't be read, resolved or used fails the install with `dependency_source`. A refusal from GitHub keeps its HTTP status as `http`. Errors show a dependency's URL without its user name, password or query.
 
 ### Local package archives
 
@@ -400,7 +404,10 @@ If the CLI cannot safely edit a requirement expression, it stops without changin
 For an Xcode project, it manages `Packages/LPMDependencies`, connects that wrapper package to the project, and resolves dependencies.
 
 A single eligible target is selected automatically. Multiple targets open a selector.
-For non-interactive use, `--yes` selects the first eligible target.
+For non-interactive use, `--yes` selects the first eligible target. Without `--yes`, a `--json` run or one without a terminal fails with [`confirmation_required`](/docs/reference/exit-codes#confirmation-required) instead of choosing a target.
+
+SwiftPM's output from resolving packages goes to stderr, line by line, without colors, escape sequences or animated progress, and without the user name, password or query of a URL. With `--json`, stdout holds only the JSON document.
+Swift and Xcode failures use the `swift` error code.
 
 In a workspace, the selected member must contain its own `Package.swift` or `.xcodeproj`.
 Swift dependencies do not enter `package.json`.
@@ -410,6 +417,7 @@ If a JavaScript dependency fails later in a mixed request, the Swift changes als
 
 Swift JSON output includes `registry_setup` with `scope`, `signing_certificate`, and `signing_trust`.
 Each value is `repaired` or `retained`. Xcode results also identify the project type, wrapper package, and target.
+Its `warnings` list holds access warnings and the [Pool accounting limit](#pool-install-reports) warning.
 
 For [version-specific manifests](/docs/packages/swift-package-registry#manifests-for-different-swift-versions), the CLI selects products with the resolving SwiftPM tools version.
 Xcode installs require matching SwiftPM and Xcode tools versions before project edits.
@@ -856,11 +864,29 @@ Lockfiles continue to pin the original package content.
 Successful installs report the resolved `@lpm.dev/*` dependency graph to LPM.dev Registry.
 Failed installs do not create Pool credit. Free packages do not earn Pool credit.
 
-If the registry cannot confirm a report, the command returns `pool_attribution_unconfirmed`.
-Retry the same command to reuse cached packages and resend the report.
+If the registry cannot confirm a report, the command returns `pool_attribution_unconfirmed` and exits `1`.
+The install still finished: `package.json`, `lpm.lock` and `node_modules` keep its changes, as after a success.
+Retry the same command to reuse the install and resend only the report.
+A graph over the [Pool accounting limits](/docs/packages/pool#recover-an-unconfirmed-install-report) isn't reported. The install succeeds and warns that its Pool use isn't reported.
 See [Pool weighting and limits](/docs/packages/pool#how-weighting-works).
 
 ## Troubleshooting
+
+### Error codes
+
+A failed install reports an [`error_code`](/docs/reference/exit-codes#error-code-reference) for its cause. These are the codes specific to installs:
+
+| `error_code` | Cause |
+| --- | --- |
+| `dependency_source` | A `file:`, `link:`, Git, GitHub or tarball-URL dependency can't be read, resolved or used. |
+| `install_policy` | A policy that you or the project turned on refused packages, or couldn't check them and failed closed: `--strict-integrity`, `minimumReleaseAge` for locked versions, provenance drift, registry signatures, policy extensions, `strictDeps`, or LPM Firewall in enforce mode while offline. |
+| `archive` | A package archive is over a download size, unpacked size or entry limit, isn't gzip, or has unsafe or colliding paths. |
+| `integrity_mismatch` | A package's bytes don't match its integrity. The message names the package, as in `integrity mismatch for lodash@4.17.21`. |
+| `network` | A request failed on the network. While resolving, the message names the dependency that needed it, as in `react-dom@^18 (required by ui-kit@2.1.0)`. |
+| `swift` | Swift Package Manager or Xcode couldn't be set up, or a `swift` or `xcodebuild` run failed. |
+| `pool_attribution_unconfirmed` | The install finished and kept its changes, but LPM.dev Registry didn't confirm its [Pool report](#pool-install-reports). |
+
+A registry request that fails while resolving keeps its own code, such as `auth_required` or `rate_limited`, rather than `resolution_failed`.
 
 ### Interrupted installs
 
