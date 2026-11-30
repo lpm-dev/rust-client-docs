@@ -61,6 +61,7 @@ CLI-owned failures normally produce an error envelope on stdout:
 
 Use `error_code` for programmatic decisions. The human-readable `error` text can change.
 Some diagnostics use an object in `error`, with a `message` and additional context.
+Errors, in the terminal and in JSON, don't repeat credentials. They leave out the tokens and one-time passwords that a request sent, and the user name, password and query of each URL that they show, since a query can hold a signed link's token. A firewall report link to LPM.dev keeps its query.
 A command that fails after LPM Firewall let a version past a block through a [bypass rule](/docs/infra/firewall-bypass) also has `security.firewall`, with the firewall `mode` and those versions, whether or not the install finished with them. A `npm_firewall_blocked` error from LPM Firewall's check (`error.source` is `preflight`) lists the versions that check lifted in `error.bypassed` instead. A block the registry returns while resolving or downloading (`registry`) has an empty `bypassed`, and what an earlier check let through stays in `security.firewall`.
 
 Version `1` identifies the shared error envelope. Success and aggregate results have their own command-specific schemas.
@@ -114,11 +115,33 @@ These commands ask first:
 
 The `lpm env` history commands also add a `review` field next to `error`. It holds the review that the command shows in a terminal, so you can read the change before you pass `--yes`.
 
+### One-time passwords and browser approvals
+
+A registry can ask for a second factor that the run can't give. With `--json` or without a terminal, the command can't ask for a one-time password, and with `--json`, it doesn't wait for a browser approval of LPM.dev Registry. npm's second factor also needs a terminal and a run without `--yes`. The command fails with `otp_required` or `browser_approval_required`. `error.command` or `error.action` names what asked, and `error.help`, where present, says what to do for that command:
+
+```json
+{
+  "schema_version": 1,
+  "success": false,
+  "error_code": "otp_required",
+  "error": {
+    "code": "OTP_REQUIRED",
+    "message": "one-time password required for `lpm unpublish`",
+    "command": "lpm unpublish",
+    "help": "Pass a fresh 6-digit authenticator code with `--otp <CODE>`, or run the command in an interactive terminal."
+  }
+}
+```
+
+The help depends on the command. `--otp` on `lpm publish` goes to LPM.dev Registry only, and `lpm verify-npm` has no `--otp`, so their help for npm's second factor names a terminal or a token that needs none instead.
+
+An approval that times out, or that the registry calls denied or expired, is `browser_auth`.
+
 ### Declining a prompt
 
 Answering "no" at a prompt, or quitting an interactive review, stops the command without making its change. It prints a "cancelled" line and exits `1`, so a command chained after it with `&&` doesn't run. Ctrl+C or Esc exits `130` instead.
 
-Prompts never run with `--json` or without a terminal, so the code `confirmation_declined` doesn't appear in JSON output.
+LPM CLI's own prompts never run with `--json` or without a terminal. The operating system's prompt can: dismissing the Windows UAC prompt for an elevated step, such as `lpm hosts clean`, `lpm dev` changing the hosts file, or trusting a certificate, fails the command with `confirmation_declined`, in JSON output too.
 
 ### Suggested recovery
 
@@ -132,7 +155,7 @@ When a safe recovery command is available, the envelope includes `next_steps`:
   "error_code": "auth_required",
   "next_steps": [
     {
-      "description": "Authenticate with the LPM.dev Registry",
+      "description": "Authenticate with LPM",
       "command": "lpm login"
     }
   ]
@@ -141,6 +164,25 @@ When a safe recovery command is available, the envelope includes `next_steps`:
 
 `next_steps` is optional. Check the suggested action before you run it.
 Resolver failures also carry dependency-specific context; see [Resolver failures](/docs/packages/resolver#diagnose-a-failed-or-unexpected-selection).
+
+### Registry refusals
+
+When a registry answers a request with an error status, the envelope says what the registry said:
+
+| Field | Meaning |
+| --- | --- |
+| `http_status` | The status of the answer. `error_code` follows it: `auth_required` for 401, `forbidden` for 403, `not_found` for 404, `rate_limited` for 429, and `http` otherwise. |
+| `registry` | The registry's origin, without a path or credentials. |
+| `registry_kind` | `lpm`, `npm`, or `custom` for any other registry. |
+| `registry_message` | `true` when `error` quotes the registry's own message, `false` when LPM CLI describes an answer that gave none. |
+| `server_code` | The registry's machine-readable code, when it gave one. |
+| `request_id` | An ID the registry's support can find the request by, when it gave one. |
+| `notice` | A notice the registry sent with the answer. |
+| `package` | The package, or `package@version`, that the request was for, when LPM CLI knows it. |
+| `note` | What LPM CLI adds, such as the step that the refusal stopped or the dependency that needed the package. `error` shows it after the registry's message. It never comes from the registry. |
+| `retry_after_secs` | The wait that the registry asked for. |
+
+Fields without a value are left out.
 
 ### Command results and passthrough
 
@@ -167,7 +209,7 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | --- | --- |
 | `usage` | Invalid arguments or a missing command, whether the argument parser or the command found the mistake. Exits `2`. See [Usage errors](#usage-errors). |
 | `ambiguous` | A name matches several things, such as two versions or two artifacts of one package. The message lists the candidates; run the command again with one of them. |
-| `auth_required` | Authentication is required. |
+| `auth_required` | Authentication is required. For LPM.dev Registry, `next_steps` suggests `lpm login`. A missing credential for another registry, such as an npm, GitHub Packages, GitLab, custom registry or `.npmrc` token, is named in the message with how to provide it, and has no `next_steps`. |
 | `env_token_rejected` | The token supplied through the environment was rejected. |
 | `credential_storage` | Credentials could not be stored or read securely. |
 | `credential_storage_locked` | The saved login can't be read while this computer is locked. Unlock it, then run the command again. Signing in again doesn't help. See [Locked Mac](/docs/infra/authentication#locked-mac). |
@@ -175,21 +217,22 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `unsupported_auth_source` | This operation does not support the selected authentication source. |
 | `credential_import_unavailable` | The external credential source is unavailable. |
 | `credential_import_rejected` | Imported credentials were rejected. |
-| `otp_required` | The registry requires a one-time password. |
+| `otp_required` | The registry asked for a one-time password that the run can't ask for, as with `--json` or without a terminal. `error.help` says how to give one for that command. See [One-time passwords and browser approvals](#one-time-passwords-and-browser-approvals). |
 | `otp_invalid` | The one-time password was rejected. |
-| `browser_approval_required` | The registry needs the request approved in the browser, which a `--json` run doesn't wait for. Run the command again without `--json`. |
+| `browser_approval_required` | The registry needs the request approved in the browser, which this run can't wait for: a `--json` run, or for npm, a run with `--yes` or without a terminal. `error.help`, where present, says how to run it instead. See [One-time passwords and browser approvals](#one-time-passwords-and-browser-approvals). |
+| `browser_auth` | A browser sign-in or approval timed out, or the registry called it denied or expired. |
 | `confirmation_required` | The command asks before it makes a change, and ran with `--json` or without a terminal, and without `--yes`. It didn't make the change. See [Confirmation required](#confirmation-required). |
-| `confirmation_declined` | You answered "no" at a prompt, or quit a review, and the command stopped without its change. Only shown in a terminal; see [Declining a prompt](#declining-a-prompt). |
+| `confirmation_declined` | You answered "no" at a prompt, quit a review, or dismissed the operating system's elevation prompt, and the command stopped without its change. See [Declining a prompt](#declining-a-prompt). |
 | `review_required` | [`lpm approve-scripts --yes`](/docs/packages/approve-scripts) refused packages that each need a review. The message lists them; approve them one at a time. |
 | `forbidden` | The authenticated operation is not permitted. |
 | `not_found` | The requested package, version, script, file or entry doesn't exist. The message names the next step. |
-| `rate_limited` | A service rate limit prevents the request. |
-| `network` | A network request failed. |
+| `rate_limited` | A service rate-limited the request. `retry_after_secs` gives the wait. From npm, a publish or staging registry, or GitHub for a skill source, a refusal is `rate_limited` only when it says how long to wait; otherwise it's `http` with status `429`. |
+| `network` | A network request failed. A failure while resolving dependencies names the dependency that needed the request, as in `react-dom@^18 (required by ui-kit@2.1.0)`. |
 | `http` | An HTTP response or status could not be handled. |
-| `registry` | A registry or package operation failed without a more specific category. |
+| `registry` | A package registry, such as LPM.dev Registry, npm or one that a project or `.npmrc` names, refused a request in a way that no status code describes, sent an answer that LPM CLI can't use, or broke its protocol. A failure that isn't the registry's has its own code. |
 | `package_install_denied` | Current access or version state prevents installation, including cache reuse. |
 | `publication_unavailable` | A publication is not available for the requested operation. |
-| `pool_attribution_unconfirmed` | Pool installation attribution could not be confirmed. |
+| `pool_attribution_unconfirmed` | The install finished, but LPM.dev Registry didn't confirm the report that credits Pool package authors. A project install, including an addition, upgrade or fix, keeps what it installed and changed, such as `package.json` and `lpm.lock`, and exits `1`. Run the same command again: it reuses the install and sends only the report. A global install and an `lpm dlx` cache entry aren't kept. An install over the Pool accounting limit isn't reported at all, and succeeds with a warning. See [Recover an unconfirmed install report](/docs/packages/pool#recover-an-unconfirmed-install-report). |
 | `npm_firewall_blocked` | LPM Firewall blocked one or more npm package versions under the effective policy, before download or at the registry. `error` is an object; `error.source` is `preflight` or `registry`, and `error.packages` names each version the firewall identified and `error.unattributed_count` counts the rest; when bypass rules could lift every block, `next_steps` holds the [`lpm firewall bypass add`](/docs/infra/firewall-bypass) command. |
 | `socket_firewall_blocked` | The [Socket.dev firewall](/docs/guides/socket-firewall) blocked one or more npm package versions before download: the organization's Socket.dev policy acts with `error` on their alerts. `error.packages` lists each version with its `alerts` and `report_url`. |
 | `npm_firewall_entitlement_required` | The requested LPM Firewall feature requires an entitlement. |
@@ -197,11 +240,14 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `pinned_artifact_unavailable` | A committed artifact pin cannot be retrieved. |
 | `selected_artifact_unavailable` | A newly selected artifact cannot be retrieved. |
 | `resolution_failed` | No permitted dependency graph satisfies the request. |
+| `dependency_source` | A `file:`, `link:`, Git, GitHub or tarball-URL dependency can't be read, resolved or used. A refusal from GitHub keeps its status as `http`. |
+| `install_policy` | A policy that you or the project turned on refused packages, or couldn't check them and failed closed: `--strict-integrity`, `minimumReleaseAge` for locked versions, provenance drift, registry signatures, policy extensions, `strictDeps`, or LPM Firewall in enforce mode while offline. |
 | `peer_dependency` | Peer requirements cannot be satisfied. |
 | `typosquat_suspected` | A new direct package name triggers the typosquatting check. |
 | `invalid_package_name` | The package name is invalid. |
 | `invalid_integrity` | An integrity string is malformed. |
-| `integrity_mismatch` | Package bytes do not match the expected hash. |
+| `integrity_mismatch` | Package bytes do not match the expected hash. The message names the package, as in `integrity mismatch for lodash@4.17.21`. |
+| `archive` | LPM CLI refused or couldn't unpack a package archive: it's over a download size, unpacked size or entry limit, isn't gzip, has unsafe or colliding paths, or its extraction directory changed while LPM CLI wrote it. |
 | `invalid_version` | A version is invalid. |
 | `invalid_version_range` | A version range is invalid. |
 | `engine_mismatch` | An applicable runtime or CLI version requirement is not satisfied. |
@@ -212,15 +258,24 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `task` | Task configuration, scheduling, or execution failed. |
 | `workspace` | Workspace configuration or member discovery failed. |
 | `package_json` | The project's `package.json` can't be read, parsed or written, or one of its fields is invalid. |
+| `source_package` | [`lpm add`](/docs/packages/add) or [`lpm remove`](/docs/packages/remove) refused or couldn't deliver, track or remove a source package's files: its configuration is outside the package's schema, a destination is unsafe, or the `lpm-sources.json` record is inconsistent. |
 | `lockfile` | `lpm.lock` is missing, unreadable or unwritable, or too old or incomplete to answer. Run `lpm install`. |
-| `config` | An LPM setting in `~/.lpm/config.toml`, a project config or an `LPM_*` variable has an invalid value, or can't be read or written. |
+| `config` | A setting that LPM CLI reads has an invalid value, or can't be read or written: `~/.lpm/config.toml`, an `LPM_*` variable, an `.npmrc`, a configured registry URL, a managed policy, or `lpm.config.json`. |
 | `global` | A [global package](/docs/packages/global) couldn't be installed, linked, updated or removed. The message names the fix. |
 | `patch` | A dependency [patch](/docs/packages/patch) couldn't be made, applied or removed, as when the package changed since the patch was made. |
+| `skills` | [`lpm skills`](/docs/packages/skills), [dependency skills](/docs/packages/dependency-skills), or the skills step of an install, add or publish couldn't read, check, install, link or remove skills. A skill set that LPM.dev Registry sends and LPM CLI can't use is `registry`. |
+| `swift` | Swift Package Manager or Xcode couldn't be set up for LPM.dev Registry packages, or a `swift` or `xcodebuild` run failed. |
+| `mcp` | [`lpm mcp`](/docs/reference/mcp-servers) couldn't read or change an editor's MCP configuration, or start its stdio server. |
 | `dev` | [`lpm dev`](/docs/dev/dev) couldn't set up, run or stop its HTTPS frontend, endpoints, services or state. A failing service command is `script`. |
 | `release` | [`lpm release`](/docs/packages/release) or [`lpm version`](/docs/packages/version) refused or couldn't finish the version change, as with an interrupted release or a Git tree that isn't clean. |
+| `publish` | A publish refused the package or couldn't prepare it: its settings, contents or limits, the secret scan, the quality gate, or a registry's version policy. |
+| `version_exists` | The version is already published on the target. A CI job that publishes the same version again can treat it as done. See [When LPM.dev Registry refuses a publish](/docs/packages/publish#when-lpmdev-registry-refuses-a-publish). |
+| `provenance_signing` | A publish couldn't create or attach the provenance it was asked for: Sigstore signing failed, or a `--provenance-file` bundle can't be read or doesn't match the package. |
+| `oidc` | No usable CI identity (OIDC) token: the CI provides none, its token endpoint failed, or the token is malformed or from an issuer that LPM CLI doesn't accept. |
 | `migrate` | [`lpm migrate`](/docs/packages/migrate) couldn't translate the project from another package manager, or restore its backup. |
 | `deploy` | [`lpm deploy`](/docs/packages/workspaces#lpm-deploy) refused the output directory or the selection. |
 | `audit` | [`lpm audit`](/docs/packages/audit) couldn't complete or verify its result. Findings aren't errors; see [Checks in CI](#checks-in-ci). |
+| `tidy` | [`lpm tidy`](/docs/packages/tidy) couldn't complete its analysis. Unused or undeclared dependencies are its report, not errors. |
 | `exec` | [`lpm exec`](/docs/dev/exec), [`lpm dlx`](/docs/dev/dlx), `lpm create` or a direct source-file run couldn't prepare what to run. A child that runs and fails keeps its own status. |
 | `query` | [`lpm query`](/docs/packages/query) couldn't analyze every package, so its answer would be incomplete. |
 | `hosts` | The system hosts file couldn't be updated or cleaned. |
@@ -248,6 +303,7 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `security_floor` | A security floor or managed policy rejected weaker protection. |
 | `security_approval_store` | Signed local security state could not be verified. |
 | `security_approval_required` | The requested security change needs explicit authorization. |
+| `native_approval` | This machine's own approval, Touch ID, Windows Hello or polkit, isn't available here, or failed. |
 | `sudo_not_supported` | The command ran through unsupported `sudo` elevation. |
 | `self_update` | Self-update failed. |
 | `self_update_paused` | Self-update is paused for the selected channel. |
@@ -260,7 +316,7 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | Operation | Failure condition |
 | --- | --- |
 | [lpm audit](/docs/packages/audit) | A finding matches `--fail-on`, or the audit cannot complete. |
-| [lpm tidy](/docs/packages/tidy) | Unused dependencies or undeclared imports remain. |
+| [lpm tidy](/docs/packages/tidy) | Unused dependencies or undeclared imports remain, or the analysis cannot complete. |
 | [lpm doctor](/docs/infra/doctor) | A check or requested repair fails. Warnings alone exit `0`. |
 | [lpm fmt --check](/docs/dev/fmt) | The formatter reports changes are needed or encounters an error. |
 | [lpm skills sync --check](/docs/packages/skills#sync-reconcile-without-installing) | The dependency skill links do not match the policy. |
