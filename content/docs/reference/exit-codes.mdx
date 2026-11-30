@@ -24,7 +24,8 @@ Do not infer the cause from the number alone. A child process can return the sam
 | --- | --- |
 | `0` | Success, including explicit help or version output. |
 | `1` | Most CLI errors, failed checks, and workspace aggregate failures. |
-| `2` | Invalid CLI arguments or a missing command. A child can also return `2`. |
+| `2` | Invalid CLI arguments or a missing command, whether the argument parser or the command found the mistake. A child can also return `2`. |
+| `130` | You cancelled a prompt with Ctrl+C or Esc. |
 | Child status | A wrapped single command or root install hook failed with this status. |
 | Failed-task count | Multiple local tasks failed. The count is capped at `255`; skipped tasks do not count. |
 
@@ -66,8 +67,10 @@ Version `1` identifies the shared error envelope. Success and aggregate results 
 
 ### Usage errors
 
-Argument errors use `error_code: "usage"` and exit `2`. Their `kind` identifies the parser error.
-Additional fields can include `argument`, `command`, `value`, `valid_values`, `usage`, and `hint`.
+Argument errors use `error_code: "usage"` and exit `2`, whether the argument parser or the command itself found the mistake. Their `kind` names it with the parser's names, such as `argument_conflict`, `invalid_value` or `missing_required_argument`.
+Errors from the parser can add `argument`, `command`, `value`, `valid_values`, `usage`, and `hint`.
+
+A command line that's valid but means different things in different projects isn't a usage error. A name that matches several packages is `ambiguous` and exits `1`.
 
 ```bash
 lpm --json install --unknown-option > error.json
@@ -110,6 +113,12 @@ These commands ask first:
 | [`lpm env override clear`](/docs/dev/env#personal-overrides) | Removes the personal overrides of an environment, or of every environment with `--all` |
 
 The `lpm env` history commands also add a `review` field next to `error`. It holds the review that the command shows in a terminal, so you can read the change before you pass `--yes`.
+
+### Declining a prompt
+
+Answering "no" at a prompt, or quitting an interactive review, stops the command without making its change. It prints a "cancelled" line and exits `1`, so a command chained after it with `&&` doesn't run. Ctrl+C or Esc exits `130` instead.
+
+Prompts never run with `--json` or without a terminal, so the code `confirmation_declined` doesn't appear in JSON output.
 
 ### Suggested recovery
 
@@ -156,7 +165,8 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 
 | `error_code` | Meaning |
 | --- | --- |
-| `usage` | Invalid arguments or missing command. |
+| `usage` | Invalid arguments or a missing command, whether the argument parser or the command found the mistake. Exits `2`. See [Usage errors](#usage-errors). |
+| `ambiguous` | A name matches several things, such as two versions or two artifacts of one package. The message lists the candidates; run the command again with one of them. |
 | `auth_required` | Authentication is required. |
 | `env_token_rejected` | The token supplied through the environment was rejected. |
 | `credential_storage` | Credentials could not be stored or read securely. |
@@ -169,8 +179,10 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `otp_invalid` | The one-time password was rejected. |
 | `browser_approval_required` | The registry needs the request approved in the browser, which a `--json` run doesn't wait for. Run the command again without `--json`. |
 | `confirmation_required` | The command asks before it makes a change, and ran with `--json` or without a terminal, and without `--yes`. It didn't make the change. See [Confirmation required](#confirmation-required). |
+| `confirmation_declined` | You answered "no" at a prompt, or quit a review, and the command stopped without its change. Only shown in a terminal; see [Declining a prompt](#declining-a-prompt). |
+| `review_required` | [`lpm approve-scripts --yes`](/docs/packages/approve-scripts) refused packages that each need a review. The message lists them; approve them one at a time. |
 | `forbidden` | The authenticated operation is not permitted. |
-| `not_found` | The requested resource does not exist. |
+| `not_found` | The requested package, version, script, file or entry doesn't exist. The message names the next step. |
 | `rate_limited` | A service rate limit prevents the request. |
 | `network` | A network request failed. |
 | `http` | An HTTP response or status could not be handled. |
@@ -193,11 +205,26 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `invalid_version` | A version is invalid. |
 | `invalid_version_range` | A version range is invalid. |
 | `engine_mismatch` | An applicable runtime or CLI version requirement is not satisfied. |
-| `engine` | Runtime management failed. |
-| `script` | A script or lifecycle phase failed. |
+| `engine` | A plugin engine, such as rolldown or tsgo, couldn't be downloaded or prepared. |
+| `runtime` | A Node.js or Bun runtime that LPM manages couldn't be resolved, downloaded, verified or installed, or has no build for this platform. |
+| `script` | A script, lifecycle phase, task or service command couldn't start or failed. |
 | `sandbox` | The sandbox for lifecycle scripts can't be set up, as when the Windows `lpm-sandbox-helper.exe` is missing. The message names the fix. |
 | `task` | Task configuration, scheduling, or execution failed. |
 | `workspace` | Workspace configuration or member discovery failed. |
+| `package_json` | The project's `package.json` can't be read, parsed or written, or one of its fields is invalid. |
+| `lockfile` | `lpm.lock` is missing, unreadable or unwritable, or too old or incomplete to answer. Run `lpm install`. |
+| `config` | An LPM setting in `~/.lpm/config.toml`, a project config or an `LPM_*` variable has an invalid value, or can't be read or written. |
+| `global` | A [global package](/docs/packages/global) couldn't be installed, linked, updated or removed. The message names the fix. |
+| `patch` | A dependency [patch](/docs/packages/patch) couldn't be made, applied or removed, as when the package changed since the patch was made. |
+| `dev` | [`lpm dev`](/docs/dev/dev) couldn't set up, run or stop its HTTPS frontend, endpoints, services or state. A failing service command is `script`. |
+| `release` | [`lpm release`](/docs/packages/release) or [`lpm version`](/docs/packages/version) refused or couldn't finish the version change, as with an interrupted release or a Git tree that isn't clean. |
+| `migrate` | [`lpm migrate`](/docs/packages/migrate) couldn't translate the project from another package manager, or restore its backup. |
+| `deploy` | [`lpm deploy`](/docs/packages/workspaces#lpm-deploy) refused the output directory or the selection. |
+| `audit` | [`lpm audit`](/docs/packages/audit) couldn't complete or verify its result. Findings aren't errors; see [Checks in CI](#checks-in-ci). |
+| `exec` | [`lpm exec`](/docs/dev/exec), [`lpm dlx`](/docs/dev/dlx), `lpm create` or a direct source-file run couldn't prepare what to run. A child that runs and fails keeps its own status. |
+| `query` | [`lpm query`](/docs/packages/query) couldn't analyze every package, so its answer would be incomplete. |
+| `hosts` | The system hosts file couldn't be updated or cleaned. |
+| `ports` | [`lpm ports`](/docs/infra/ports) couldn't stop a process, or refused to. |
 | `catalog_entry_invalid_recursive_definition` | A catalog entry refers to another catalog entry. |
 | `env` | An `lpm env` command failed, and no more specific code applies. The message gives the reason. See [lpm env errors](/docs/dev/env#errors). |
 | `env_validation` | Project environment validation failed. |
@@ -208,6 +235,7 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `cert` | Local certificate setup failed. |
 | `lpm_home` | LPM CLI refused to use the LPM home, as where Git could commit what it holds. The message names the fix. |
 | `tunnel` | Tunnel setup or operation failed. |
+| `proxy` | The local proxy, or the service that starts it, couldn't be set up, started or stopped. |
 | `tunnel_access` | The tunnel relay refused the account. `error.relay_code` gives the reason: `plan_required`, `billing_inactive` or `account_not_found`. |
 | `tunnel_domain` | LPM.dev Registry refused to claim or release a tunnel domain. `error.reason` gives its reason, for example `reserved`, `already_claimed`, `limit_reached` or `not_claimed`. An older Registry gives no reason. |
 | `store` | Package store access or validation failed. |
@@ -216,6 +244,7 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `io` | A filesystem or stream operation failed. |
 | `json` | JSON parsing or serialization failed. |
 | `provenance_verification` | Publication evidence failed verification. |
+| `provenance_unavailable` | Strict Sigstore availability requires verified provenance for a package, and none could be established. |
 | `security_floor` | A security floor or managed policy rejected weaker protection. |
 | `security_approval_store` | Signed local security state could not be verified. |
 | `security_approval_required` | The requested security change needs explicit authorization. |
@@ -223,6 +252,8 @@ These codes identify CLI-owned errors. Command reports can carry their own addit
 | `self_update` | Self-update failed. |
 | `self_update_paused` | Self-update is paused for the selected channel. |
 | `self_update_rate_limited` | The update service rate-limited the request. |
+| `env_generation` | [`lpm env generate`](/docs/dev/env#generate-typed-runtime-modules) couldn't write its typed runtime modules. With `--json`, the command prints its own diagnostics and exits `1` instead. |
+| `internal` | LPM reached a state it never should, such as a stopped background task. Report it with the command you ran. |
 
 ## Checks in CI
 
