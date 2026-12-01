@@ -43,7 +43,7 @@ Without a `package.json` above the current directory, the current directory is t
 
 | Package contents | Behavior |
 | --- | --- |
-| A root `lpm.config.json` | Apply file mappings, configuration values, import rewrites, and declared dependencies. |
+| A root `lpm.config.json` | Ask the package's questions, then apply file mappings, templates, import rewrites, and declared dependencies. |
 | No `lpm.config.json` | Copy source files and report external imports. No automatic dependency installation. The copy leaves out `package.json` and `lpm.config.json` files, the package's `lpm-skills/` and its own `lpm.lock`, `lpm-sources.json`, `lpm-agent-skills.json` and `lpm-changes/`, files or directories, and `.lpm`, `node_modules` and `.git` at any depth, under any spelling a file system takes for those names or Git reads as `.git`, and `test`, `tests`, and `__tests__` directories. |
 | A Swift source package | Copy Swift source and its LPM.dev Registry source dependencies. See [Swift packages](#swift-packages). |
 
@@ -59,8 +59,9 @@ A `--dry-run` preview shows neither list.
 ## Configuration
 
 [`lpm.json`](/docs/reference/lpm-json) has no source-delivery configuration block.
-The publisher's [`lpm.config.json`](/docs/reference/lpm-config-json) controls file selection, configuration prompts, dependency declarations, and import aliases.
+The publisher's [`lpm.config.json`](/docs/reference/lpm-config-json) controls questions, file selection, templates, dependency declarations, and import aliases.
 A valid file activates this behavior regardless of its optional `type` value.
+Some of its rules need LPM CLI 0.90.0 or newer. Earlier versions refuse a package that uses them. See [Rules that need LPM CLI 0.90.0](/docs/reference/lpm-config-json#rules-that-need-lpm-cli-0900).
 
 Without `--path`, configured packages detect a destination from the project structure and declared ecosystem.
 Interactive JavaScript commands ask for a destination and offer the detected path as the default.
@@ -79,9 +80,10 @@ Source packages cannot map multiple files to the same destination. A file destin
 Delivered files are committed with the project, so on every OS each name a source package gives a file or folder must be one Windows can create: not a Windows device name such as `aux.ts` or `CON`, without `:`, `<`, `>`, `"`, `|`, `?`, `*` or a character below U+0020, and not ending in a dot or space. A `\` counts as a folder separator. Installed packages in `node_modules` follow the rules of the system they're installed on.
 A destination that breaks these rules stops `lpm add` with `source_package`. The error says which rule it breaks, and shows the destination without a URL's user name, password or query.
 
-### Pre-answer prompts
+### Answer the questions
 
-Append query values to the package argument:
+A configured package can ask questions, such as which components to copy.
+Answer them in the package argument, or at the prompts:
 
 ```bash
 lpm add '@lpm.dev/owner.ui-kit?component=dialog&styling=panda' --yes
@@ -92,15 +94,83 @@ lpm add '@lpm.dev/owner.ui-kit?components=&withTests=false' --yes
 Quote the full argument so the shell preserves `&`.
 Encode punctuation in values: `%26` for `&`, `%2B` for `+`, and `%27` for an apostrophe.
 A `+` means a space. LPM CLI decodes each key and value once, then rejects malformed escapes or duplicate keys.
+Separate the options of a multi-select with commas.
+A boolean takes `true` or `false`.
 Inline configuration that isn't `key=value` entries exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error. A key that the package doesn't declare, or a value outside its schema, fails with `source_package`, and the error names the declared keys or the accepted values. Neither error repeats the rejected text, which could be a pasted secret.
 
-Inline values take precedence over `defaultConfig`, then the field's `default`.
-An empty optional multi-select, such as `components=`, selects nothing and overrides its default.
-A required selection cannot be empty.
+An answer in the package argument wins over a [saved answer](#saved-answers) and the package defaults.
+An empty value, such as `components=`, answers **None**: it selects no option and overrides the saved answer and the default.
+A required question cannot be empty, except a boolean, where an empty value means `false`.
+For a package with `configSchema`, LPM CLI rejects a key that the package does not declare and a value that the question cannot take. Errors do not repeat the value.
 
-Interactive commands prompt for fields without inline values.
-`--yes`, `--json`, and commands without a terminal apply defaults and reject required fields without a usable value.
+In a terminal, `lpm add` asks each question that the package argument does not answer, in the order that `lpm.config.json` declares them:
+
+| Question | Prompt | Starts at |
+| --- | --- | --- |
+| Boolean | Yes or no. | The saved answer, else the default, else No. |
+| Single select | A list. An optional question also offers **None**. | The saved answer, else the default. Otherwise **None**, or the first option of a required question. |
+| Multi-select | A checklist. A required question needs at least one option. | The saved answer, else the default. Otherwise every option is ticked, as `--yes` reads the question. |
+| String | Text input. A required question asks again after a blank answer. | The saved answer, else the default. Otherwise empty. |
+
+If you keep **None** or leave an optional text blank when the prompt had nothing to start from, the question stays unanswered, as with `--yes`.
+An unanswered question still selects files and dependencies. For example, an unanswered multi-select selects every option. See [Unanswered questions](/docs/reference/lpm-config-json#unanswered-questions).
+
+`--yes`, `--json`, and commands without a terminal ask nothing. They use the saved answers, then the package defaults.
+A required question without one of these stops the add before it copies files.
+The exceptions are a required boolean, which is `false`, a required select with one option, which takes it, and a required multi-select, which selects every option.
+See [Answers and defaults](/docs/reference/lpm-config-json#answers-and-defaults).
 `--yes` does not authorize file overwrites.
+
+### Saved answers
+
+`lpm add` saves the answers that you give, in the package argument or at a prompt, in `lpm-sources.json` under the package.
+The next `lpm add` of the package in the project starts from them:
+
+```bash
+lpm add '@lpm.dev/owner.ui-kit?component=popover' --yes
+lpm add @lpm.dev/owner.ui-kit@1.3.0 --yes                 # still component=popover
+lpm add '@lpm.dev/owner.ui-kit?component=dialog' --yes    # saves component=dialog
+```
+
+- A prompt starts at the saved answer.
+- `--yes`, `--json`, and commands without a terminal use the saved answer before the package default.
+- An answer in the package argument always wins, and replaces the saved one.
+
+Defaults that `lpm add` applies without a prompt are not saved, so a later version of the package can change them.
+A package without `configSchema` saves no answers, because its query values are not checked and can hold a credential.
+
+If a new version no longer accepts a saved answer, `lpm add` drops it with a warning and answers the question again, at the prompt or from the default:
+
+```text
+@lpm.dev/owner.ui-kit@2.0.0 no longer accepts the answer saved for 'component', so it is answered again
+```
+
+`--json` output lists this warning in `warnings`.
+A saved answer to a question that the new version no longer asks is dropped.
+[`lpm remove`](/docs/packages/remove) deletes the package's record and its saved answers.
+
+Commit `lpm-sources.json`, so every checkout starts from the same answers.
+While a package in it holds saved answers, the record has `schemaVersion` 2. LPM CLI before 0.90.0 refuses that record.
+A record without saved answers keeps `schemaVersion` 1, so earlier versions still read it.
+
+`lpm add` reads `lpm-sources.json` before it asks the questions.
+If the file changes while the questions are open, for example after a `git pull` or a branch checkout, the add stops before it changes the project.
+The error says that the record `changed since it was read`. Run the command again.
+
+### Templates
+
+A package can mark file rules as templates. `lpm add` then writes your answer to a text question into the paths and text of the files those rules copy:
+
+```bash
+lpm add '@lpm.dev/owner.resources?name=invoice-item' --path src --yes
+```
+
+A template answer must be a name: up to 64 characters, an ASCII letter first, then letters and digits with single `_` or `-` between them, and not a Windows device name such as `con` in any case.
+At a prompt, `lpm add` says why and asks again.
+An answer in the package argument or a default that is not a name stops the add before it writes anything.
+A saved answer that is not a name is dropped with a warning.
+If a template that the add copies has no answer, the add stops before it writes anything and names the `?field=name` to pass.
+See [Templates](/docs/reference/lpm-config-json#templates) for the tokens and their cases.
 
 ### Override import aliases
 
@@ -172,8 +242,35 @@ Use `--force` to overwrite file conflicts:
 lpm add @lpm.dev/owner.ui-kit --path src/components --force --yes
 ```
 
+To change your answers, run `lpm add` again with the new ones. The add copies what the new answers select and reconciles the files and dependencies that they no longer select, as the table above describes.
+
+### What a re-run prints
+
+After it reconciles the earlier delivery, `lpm add` lists what it changed:
+
+```text
+~ date.ts
+- b.ts
++ vitest@^5 (dev)
+- dayjs
+Done · added 1 dependency, updated 1 file, removed 1 file and 1 dependency in 0.4s
+```
+
+| Mark | File | Dependency |
+| --- | --- | --- |
+| `+` | The add created the file. | The add inserted the entry. |
+| `~` | The add replaced the file: an earlier delivery, another variant, or a project file that you let it overwrite. `(your original restored)` means that it put back the original that an earlier add replaced. | The add changed the entry's range or section. |
+| `-` | The add removed a file that the new answers or version no longer deliver. | The add removed the entry. |
+
+`(dev)` marks an entry in `devDependencies`.
+A file that the new answers no longer deliver, but that changed since `lpm add` delivered it, stays. The add prints `kept <path>: it changed since lpm add delivered it`.
+A count line reports the files that did not change.
+
+The last line names only what changed, such as `Done · updated 1 file, removed 1 file in 0.4s`.
+A re-run that changes nothing prints `Done · nothing changed in …`.
+
 LPM CLI tracks delivered files for later updates and [`lpm remove`](/docs/packages/remove) in `lpm-sources.json` at the project root.
-Commit it with the copied files. It records each source package's version, delivered files with their digests, created directories, inserted dependencies, and package skills.
+Commit it with the copied files. It records each source package's version, delivered files with their digests, created directories, inserted dependencies, package skills, and [saved answers](#saved-answers).
 Copies of the files an add overwrote stay in `.lpm/added-source-backups/` on the machine that made them. On another checkout, `lpm remove` keeps such a file and asks you to restore the original from version control.
 A `.lpm/added-sources.json` record from an earlier release is still read and replaced by `lpm-sources.json` on the next add or removal.
 See [Files LPM CLI creates](/docs/project-files).
@@ -201,11 +298,34 @@ Optional `source_dependencies` contains the Swift child previews.
 If an earlier operation requires recovery, preview stops without changing that recovery state.
 Run a regular add or [`lpm remove`](/docs/packages/remove) to recover first.
 
+### JSON output of an add
+
+```bash
+lpm add '@lpm.dev/owner.ui-kit?component=dialog' --path src/components --json
+```
+
+`config` lists the answers that the add used, defaults included.
+`dependencies_installed` counts every `package.json` entry that the add wrote: new entries and changed ones.
+A re-run adds the two fields that `--dry-run` reports, and leaves each out when it is empty:
+
+| Field | Entries |
+| --- | --- |
+| `stale_files` | `path`, relative to the project, and `action` for each file that an earlier delivery wrote and this one does not. |
+| `dependencies_removed` | `name`, `section`, and `spec` for each entry that the add removed. |
+
+| `action` | Meaning |
+| --- | --- |
+| `remove` | The add deleted the file. It created the file, and the file did not change since. |
+| `restore` | The add put back the original file that an earlier add replaced. |
+| `forget` | The file was already gone. The add stopped tracking it. |
+| `preserve` | The add kept the file. It changed since delivery, another source package also delivered it, or the record has no digest for it. |
+
 ## Dependencies
 
-Configured packages can declare conditional dependencies in `lpm.config.json`.
-If that field is absent, LPM CLI uses the source package's `dependencies` and `peerDependencies`.
-An explicit empty `dependencies` field disables this fallback.
+Configured packages declare dependencies in `lpm.config.json`, by answer or on the file rules whose files need them.
+A rule's dependencies arrive only when the rule copies a file. See [`dependencies`](/docs/reference/lpm-config-json#dependencies).
+If the file declares no dependencies anywhere, LPM CLI uses the source package's `dependencies` and `peerDependencies`.
+Any declaration, even an empty one, disables this fallback.
 Plain copies never install dependencies automatically.
 
 If the selected source declares dependencies, the receiving project must already have `package.json`.
@@ -226,6 +346,27 @@ This flag skips both dependency installation and stale dependency removal.
 Earlier dependency ownership remains tracked for future updates or [`lpm remove`](/docs/packages/remove).
 Swift source dependencies still copy recursively.
 
+### Dependency placement
+
+`lpm add` writes each dependency to the section that its declaration names:
+
+| Declaration | New entry goes to |
+| --- | --- |
+| `dependencies` in `lpm.config.json` or on a rule | `dependencies` |
+| `devDependencies` in `lpm.config.json` or on a rule | `devDependencies` |
+| Both, for one package | `dependencies` |
+
+An entry that the project already has, in `dependencies`, `devDependencies`, `optionalDependencies`, or `peerDependencies`, stays where it is, with its range.
+
+`lpm-sources.json` records the entries that each source package inserted. On a later add of the same package, an entry that only this package inserted, and that did not change since, follows the package:
+
+- The entry takes the range and section that the new answers or version declare. The add prints `~` and counts the entry as updated.
+- If the project has its own entry for the package in the new section, the add removes its entry and keeps the project's. The add prints `-` and lists the entry in `dependencies_removed`.
+- If another source package's record lists the entry, the entry never moves from `dependencies` to `devDependencies`, so one package cannot take away a runtime dependency that another one needs. It still moves to `dependencies` when this package needs it at runtime.
+
+If this package needs at runtime an entry that another source package inserted into `devDependencies`, and the entry did not change since, the add moves it to `dependencies` with its range.
+Each record that lists an entry that the add changed follows the change, so a later add or removal of the other package still matches `package.json`.
+
 ### Choose a package manager
 
 ```bash
@@ -242,8 +383,9 @@ The [minimum release age](/docs/packages/install#recently-published-packages) po
 Bare dependency names select an eligible version and save the resulting range.
 Explicit ranges remain unchanged and only accept eligible versions within that range.
 
-An update removes a stale dependency only if source tracking owns it and its saved section and specification still match.
+An update removes a dependency that the package no longer declares only if source tracking owns it and its saved section and specification still match.
 Edited and pre-existing dependency declarations remain in place. Other source packages can retain shared dependency ownership.
+See [What a re-run prints](#what-a-re-run-prints) for the `+`, `~`, and `-` lines.
 
 ## Registry security and package skills
 
@@ -352,7 +494,7 @@ The published schema supplies editor autocomplete through `$schema`.
 | Flag | Effect |
 | --- | --- |
 | `--path <PATH>` | Override the destination directory. |
-| `-y`, `--yes` | Skip prompts and use configuration defaults. Preserve file conflicts unless `--force` is present. |
+| `-y`, `--yes` | Skip prompts. Use saved answers, then configuration defaults. Preserve file conflicts unless `--force` is present. |
 | `--force` | Overwrite file conflicts without a prompt. |
 | `--dry-run` | Preview source actions without project changes or dependency installation. |
 | `--no-install-deps` | Skip consumer dependency changes. Still copy Swift source dependencies. |

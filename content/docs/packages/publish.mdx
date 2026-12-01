@@ -246,13 +246,25 @@ LPM CLI rewrites publishable `workspace:` and `catalog:` dependencies inside the
 
 The final artifact for every target receives a secret scan, which finds API keys, tokens, and private keys in PEM, OpenSSH, SSH2, PuTTY, and PGP form. This includes bundled dependencies and explicitly included files that Git ignores. The scan reads the whole of JavaScript and TypeScript files; `.json`, `.yml`, `.yaml`, `.toml`, `.cfg`, `.conf`, `.ini`, and `.env` files; shell scripts; Python, Ruby, Rust, Go, Java, Kotlin, and Swift sources; `.md`, `.txt`, and `.xml` files; private-key files (`.pem`, `.key`, `.p8`, `.pk8`, `.ppk`); files whose names start with `.env` or end in `rc`; files under a `private`, `secrets`, `.secrets`, `credentials`, or `.credentials` directory; and files without an extension, such as `bin/` scripts. It checks the first 64 KiB of every other file for a private key, so a key file stops the publish whatever its name. A file without an extension whose content is binary, such as a prebuilt native executable, is checked that way instead of being read as text. `--allow-secrets` skips this scan for one invocation, including the credential-file check.
 
-LPM.dev Registry targets also run the quality checks that read the archive, on the exact tarball LPM.dev Registry receives. LPM.dev Registry runs the same checks after the upload. The results agree when your LPM CLI is the version LPM.dev Registry runs. A publish shows the archive points and warns for each check that lost points. `--check` lists every check with how to earn its points; checks that need Registry data show as checked by LPM.dev Registry after publish.
+LPM.dev Registry targets also run the quality checks that read the archive, on the exact tarball LPM.dev Registry receives. LPM.dev Registry runs the same checks after the upload. The results agree when your LPM CLI is the version LPM.dev Registry runs. A publish shows the archive points and warns for each check that lost points. `--check` lists every check with how to earn its points; checks that need Registry data show as checked by LPM.dev Registry after publish. A JavaScript source package, one that [`lpm add`](/docs/packages/add) copies into a project, is scored with the [source-package rubric](/docs/packages/source-packages#quality-score), which reads the files that `lpm add` copies instead of entry points.
 
 `--min-score <N>` requires an LPM.dev Registry target and accepts 0 through 100. It compares N with the archive points as a share of the points the archive checks are worth, rounded down, so 79.5% fails `--min-score 80`. See [`lpm quality`](/docs/packages/quality).
 
 For LPM.dev Registry, `lpm.config.json > type` accepts `package` or `source`. If omitted, the registry infers the classification. Any valid `lpm.config.json` still activates the configured [`lpm add`](/docs/packages/add) workflow.
 
 If published skills match the previous release semantically, LPM.dev Registry returns a review reminder. Line endings and trailing whitespace do not count as changes. JSON includes the reminder in the target's `warnings` array.
+
+### Source package configuration
+
+A root [`lpm.config.json`](/docs/reference/lpm-config-json) must pass its schema. For every target, the publish also checks it against the files in the archive, so a package that would stop `lpm add` never ships:
+
+```bash
+lpm publish --check
+```
+
+Errors stop the publish with one list of every problem. Examples are a `src` that names no file, two rules that copy to one destination, a condition on a question that does not exist, a refused dependency specification, and a template token that names no question. For an LPM.dev Registry target, the publish also checks the [LPM.dev Registry limits](/docs/reference/lpm-config-json#lpmdev-registry-publication-limits). Template files are read from the archive that the publish uploads.
+
+Warnings do not stop the publish. One example is a configuration that uses rules that need LPM CLI 0.90.0 or newer, which earlier versions refuse at `lpm add`. Another is an optional question without a default that earlier versions read differently. With `--json`, `--check` and `--dry-run` list them in `warnings`, and every target's result carries them too. See [What `lpm publish` checks](/docs/reference/lpm-config-json#what-lpm-publish-checks) for the full lists.
 
 ### Bundled dependencies
 
@@ -460,11 +472,11 @@ lpm publish --npm --check --json
 lpm publish --npm --yes --json
 ```
 
-Check output includes `success`, `check`, `targets`, and `quality`. Real publication reports `success` and per-target `results`. Each result has `registry`, the target, with `success` and `error`. A failed target adds `error_code`, the code that the same failure has as a command error, and `help` when the error says what to do; the terminal prints that help under the failure. `publication_wait` records the wait result separately from upload success. Earlier preparation failures use the standard [JSON error format](/docs/reference/exit-codes).
+Check output includes `success`, `check`, `files`, `tarball_files`, `targets`, and `quality`. When there are any, `warnings` lists the [`lpm.config.json` warnings](#source-package-configuration) and the package skill notices. `--dry-run` output lists the `lpm.config.json` warnings in `warnings`. Real publication reports `success` and per-target `results`. Each result has `registry`, the target, with `success` and `error`. The `warnings` of each target that the publish uploads to include the `lpm.config.json` warnings, and the LPM.dev Registry target's also include the skill notices. A failed target adds `error_code`, the code that the same failure has as a command error, and `help` when the error says what to do; the terminal prints that help under the failure. `publication_wait` records the wait result separately from upload success. Earlier preparation failures use the standard [JSON error format](/docs/reference/exit-codes).
 
 A publish to LPM.dev Registry alone that needs a one-time password or a browser approval it can't ask for reports `otp_required` or `browser_approval_required` in its result. Preparation and package refusals, such as a secret scan that hit its limit, contents, limits or the quality gate, are `publish`. A secret scan that finds secrets prints its own `secret_scan_failed` document instead, with no `error_code`, and exits `1`.
 
-`quality` is `null` without an LPM.dev Registry target. Otherwise it includes `schemaVersion` (the format of this object, now 1), `ecosystem`, `rulesVersion`, `preflightScore` (the share `--min-score` compares, rounded down), `archivePoints`, `archiveMaxPoints`, `registryMaxPoints`, and `checks`, every check in report order. Each check has `id`, `category`, `label`, `points`, `maxPoints`, and `status`: `passed`, `partial`, `failed`, `pending` for an archive check that lacks its evidence, or `after_publish` for a check LPM.dev Registry runs after the upload. Archive checks add `detail`, and a check that lost points adds `tip`.
+`quality` is `null` without an LPM.dev Registry target. Otherwise it includes `schemaVersion` (the format of this object, now 2), `ecosystem`, `delivery` (`package`, or `source` for a [source package](/docs/packages/source-packages#quality-score)), `rulesVersion`, `preflightScore` (the share `--min-score` compares, rounded down), `archivePoints`, `archiveMaxPoints`, `registryMaxPoints`, and `checks`, every check in report order. Each check has `id`, `category`, `label`, `points`, `maxPoints`, and `status`: `passed`, `partial`, `failed`, `pending` for an archive check that lacks its evidence, or `after_publish` for a check LPM.dev Registry runs after the upload. Archive checks add `detail`, and a check that lost points adds `tip`.
 
 ## Flags
 

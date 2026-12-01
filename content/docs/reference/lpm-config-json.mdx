@@ -1,10 +1,10 @@
 ---
 title: lpm.config.json
-description: Define source-package prompts, file selection, dependencies, and import rewriting for lpm add.
+description: Define source-package questions, file rules, templates, and dependencies for lpm add.
 ---
 
 Package authors put `lpm.config.json` at the tarball root to configure [`lpm add`](/docs/packages/add).
-It defines consumer choices, source files, import rewriting, and optional dependency installation.
+It defines the questions that consumers answer, the files that each answer copies, template tokens, import rewriting, and the dependencies that the copied files need.
 It works with packages from npm, private registries, and LPM.dev Registry.
 
 For a complete package example and publication recipes, see [Source packages](/docs/packages/source-packages).
@@ -52,7 +52,7 @@ lpm schema lpm.config.json -o lpm-config.schema.json
 ```
 
 [`lpm schema`](/docs/reference/schemas) emits configuration schemas. It does not check a package or run its installation.
-Commands also check selected values, dependency specifications, and file paths.
+[`lpm publish`](#what-lpm-publish-checks) checks the file against the files that the package ships.
 
 ## Top-level shape
 
@@ -65,14 +65,27 @@ Unknown fields and unsupported field types are rejected.
 | `type` | LPM.dev Registry package classification. | Inferred from published contents. |
 | `ecosystem` | Source ecosystem: `js` or `swift`. | `js`. |
 | `importAlias` | Author import prefix to rewrite. | Unset. |
-| `configSchema` | Consumer prompt definitions. | No prompts. |
+| `configSchema` | The questions that consumers answer. | No questions. |
 | `defaultConfig` | Defaults that override field defaults. | `{}`. |
-| `files` | Ordered file selection and destination rules. | Source-selection fallback. |
-| `dependencies` | Dependency lists by selected configuration value. | Package manifest dependencies and peers. |
+| `files` | Ordered file selection, destination, template, and dependency rules. | Source-selection fallback. |
+| `dependencies` | Runtime dependencies by answer. | Package manifest dependencies and peers. |
+| `devDependencies` | Development dependencies by answer. | None. |
 
 If the file is absent, [`lpm add`](/docs/packages/add) uses plain source delivery without automatic dependency installation.
 Plain delivery still applies [source-selection fallback](#files).
 A valid configuration file activates configured delivery even with `type: "package"`.
+
+### Rules that need LPM CLI 0.90.0
+
+These rules need LPM CLI 0.90.0 or newer:
+
+- [`dependencies` and `devDependencies` on a file rule](#dependencies)
+- [The top-level `devDependencies` map](#dependencies)
+- [A list of values in a condition](#conditions)
+- [Template rules](#templates)
+
+Earlier versions refuse a configuration file that uses one of them, so their users cannot add the package.
+[`lpm publish`](#what-lpm-publish-checks) warns when the file uses one.
 
 ## `type`
 
@@ -84,6 +97,7 @@ A valid configuration file activates configured delivery even with `type: "packa
 The field affects classification, not source-copy behavior.
 Other values are rejected.
 The Registry infers classification when the field is absent.
+The quality score uses the [source-package rubric](/docs/packages/source-packages#quality-score) for a JavaScript package with `lpm.config.json`, unless `type` is `package`.
 
 ## `ecosystem`
 
@@ -156,41 +170,71 @@ An import that still reaches its file after the copy stays as written.
 }
 ```
 
-Each field defines a prompt and a value for file conditions or dependency selection.
+Each key is a question. [`lpm add`](/docs/packages/add#answer-the-questions) asks the questions in the order that the file declares them.
+Each answer selects files through [conditions](#conditions), dependencies through [`dependencies`](#dependencies), and text through [templates](#templates).
 
 | Field property | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `type` | `string`, `boolean`, or `select` | `string` | Text input, confirmation, or selection prompt. |
+| `type` | `string`, `boolean`, or `select` | `string` | Text input, yes/no confirmation, or a selection list. |
 | `label` | string | Field name | Prompt label. |
-| `default` | string, boolean, or number | Unset | Initial value. |
-| `required` | boolean | `false` | Require a nonempty resolved value. |
+| `default` | string, boolean, or number | Unset | The answer when nothing else gives one. See [Answers and defaults](#answers-and-defaults). |
+| `required` | boolean | `false` | The question needs an answer. See below. |
 | `multiSelect` | boolean | `false` | Allow several selections for a `select` field. |
 | `options` | array | Required for `select` | One or more strings or `{ "value": "...", "label": "..." }` objects. |
 
 Option objects require `value`. An absent label uses that value.
-Resolved booleans and numbers become strings for condition matching.
-Multiple selections become a comma-separated value.
+Answers are strings: a boolean is `true` or `false`, a number is written as JSON writes it, and a multi-select joins its options with commas.
+LPM CLI trims spaces around each selected option, so an option value cannot contain a comma or start or end with a space.
 
-### Defaults and non-interactive use
+A `required` question needs an answer.
+The prompt offers no **None** choice, a required multi-select needs at least one option, and an empty answer is an error.
+An empty answer to a required boolean is `false`.
 
-Explicit query values override `defaultConfig`, which overrides each field's `default`.
-Interactive prompts use the resolved default.
-An optional single-select field without a default starts at **Leave unset**.
-A multi-select field without a default starts empty.
+### Unanswered questions
 
-With `--yes` or non-interactive input, LPM CLI applies defaults without prompts.
-A required boolean without a default resolves to `false`.
-A required select with one option can use that option.
-Other unresolved required fields fail before source files are copied.
+A question that nobody answers still has a meaning.
+Files and dependencies read it the same way:
+
+| Question | Unanswered | Answered empty, such as `?field=` |
+| --- | --- | --- |
+| Multi-select | Every option. | No option. |
+| Boolean | `false`. | `false`. |
+| Single select | No option. | No option. |
+| String | Matches nothing. | Empty text. |
+
+A condition key or `dependencies` key that `configSchema` does not declare never narrows the selection.
+Its conditions match and all of its `dependencies` branches apply.
+In a package with `configSchema`, `lpm add` rejects an answer to an undeclared key, and [`lpm publish`](#what-lpm-publish-checks) refuses such a key.
+
+A package without `configSchema` has no questions.
+`lpm add` accepts any `?key=value` for it without a check, and saves none of these answers.
+A condition key then matches the values that its answer lists, separated by commas, and a key without an answer matches every value.
+
+### Answers and defaults
+
+`lpm add` takes each answer from the first source that has one:
+
+| Source | In a terminal | With `--yes`, `--json`, or without a terminal |
+| --- | --- | --- |
+| The package argument, such as `?theme=dark` | Used. The question is not asked. | Used. |
+| The [saved answer](/docs/packages/add#saved-answers) from the last `lpm add` of the package | The prompt starts at it. | Used. |
+| `defaultConfig`, then the field's `default` | The prompt starts at it when no answer is saved. | Used when no answer is saved. |
+
+Without prompts, a required boolean with no answer is `false`, and a required select with one option takes that option.
+A required multi-select without an answer stays unanswered, which selects every option.
+Any other required question without an answer stops `lpm add` before it copies files. The error names the `?field=value` to pass.
+An optional question without an answer stays unanswered.
+
+An empty default is no default.
+For a multi-select, an empty default is an answer that selects no option.
+
+`lpm add` saves the answers from the package argument and the prompts. It does not save a default that it applies without a prompt, so a later version of the package can change that default.
 
 ```bash
 lpm add '@acme/components?component=dialog&withTests=false' --path src/ui --yes
 ```
 
-An omitted optional value keeps conditional files whose condition key remains unset, but selects no matching dependencies.
-An explicit empty optional multi-select, such as `?features=`, excludes its conditional files and selects no dependencies.
-Empty values for other optional field types become unset.
-See [Pre-answer prompts](/docs/packages/add#pre-answer-prompts) for encoding and multiple selections.
+See [Answer the questions](/docs/packages/add#answer-the-questions) for prompts, query encoding, and multiple selections.
 
 ## `defaultConfig`
 
@@ -200,7 +244,8 @@ See [Pre-answer prompts](/docs/packages/add#pre-answer-prompts) for encoding and
 
 Values can be strings, booleans, or numbers.
 They override defaults in the matching `configSchema` entry.
-Explicit consumer query values take precedence over both sources.
+Saved answers and explicit consumer query values take precedence over both sources.
+[`lpm publish`](#what-lpm-publish-checks) refuses a key that names no question and a value that the question cannot take.
 
 ## `files`
 
@@ -209,7 +254,13 @@ Explicit consumer query values take precedence over both sources.
   "files": [
     { "src": "src/index.ts", "dest": "index.ts" },
     { "src": "src/styles/**", "dest": "styles" },
-    { "src": "src/test.ts", "include": "when", "condition": { "withTests": true } }
+    {
+      "src": "src/index.test.ts",
+      "dest": "__tests__/",
+      "include": "when",
+      "condition": { "withTests": true },
+      "devDependencies": ["vitest@^5"]
+    }
   ]
 }
 ```
@@ -219,20 +270,26 @@ The selected file list must be nonempty, and destinations must be unique.
 
 | Rule field | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `src` | string | Required | Source path or supported glob relative to the tarball root. |
+| `src` | string | Required | Source path or pattern relative to the tarball root. |
 | `dest` | string | Source-relative path | Destination relative to the consumer install directory. |
-| `include` | `always`, `when`, or `never` | `always` | Copy unconditionally, evaluate conditions, or skip this rule. |
-| `condition` | object | Required for `when` | Expected configuration values as strings, booleans, or numbers. |
+| `include` | `always`, `when`, or `never` | `always` | Copy unconditionally, evaluate `condition`, or skip this rule. |
+| `condition` | object | Required for `when` | Expected answers. A value can be a string, boolean, number, or a list of them. |
+| `dependencies` | array | None | Packages the rule's files need at runtime. |
+| `devDependencies` | array | None | Packages the rule's files need only for development, such as a test runner. |
+| `template` | boolean | `false` | Fill [template tokens](#templates) in the rule's destinations and file text. |
 
-Source selectors support trailing `/*` and `/**`.
-For a glob, `dest` is a directory even if one file matches.
-Paths after the fixed glob prefix remain relative to that destination.
+| `src` | Selects |
+| --- | --- |
+| `src/index.ts` | That file. |
+| `src/ui/**` | Every file under `src/ui/`, at any depth. |
+| `src/ui/*` | The files directly in `src/ui/`. |
+| `src/ui/*.tsx` | The files directly in `src/ui/` whose names match. `*` matches any run of characters. |
+
+A `*` works only in the last path segment, and `**` only as the whole last segment.
+For a pattern, `dest` is a directory even if one file matches. It replaces the part of the source path before the pattern, and deeper paths stay relative to it.
 For a single file, a trailing destination slash preserves its filename. Otherwise, `dest` renames the file.
 Unsafe source or destination paths fail before copying.
 
-A `when` rule requires a condition object.
-Every supplied condition key must match. A multi-select matches if any selected value equals the expected value.
-An omitted consumer key does not exclude the file. An explicitly empty multi-select does.
 A `never` rule skips that rule. It does not subtract files selected by another rule.
 
 If `files` is absent, LPM CLI first checks `package.json > lpm > source`.
@@ -240,23 +297,148 @@ Without that legacy selector, fallback copying excludes `package.json`, `lpm.con
 A declared empty `files` array does not enable fallback.
 See [`lpm add`](/docs/packages/add) for the complete copy workflow.
 
+### Conditions
+
+```json
+{
+  "src": "tests/format-date.test.ts",
+  "include": "when",
+  "condition": { "withTests": true, "dates": ["intl", "date-fns", "dayjs"] }
+}
+```
+
+A `when` rule copies its files only if every key of its `condition` matches.
+A list matches if any of its values matches.
+A multi-select matches if the expected value is among its selected options.
+An unanswered question matches as [Unanswered questions](#unanswered-questions) describes. In the example, an unanswered `dates` selects no date library, so the test is not copied.
+
+A condition counts only with `"include": "when"`. [`lpm publish`](#what-lpm-publish-checks) refuses a condition on another rule.
+
+### Rule dependencies
+
+A rule's `dependencies` and `devDependencies` arrive with its files.
+`lpm add` adds them only when the rule copies at least one file with the given answers.
+A rule that its `include` or `condition` skips adds nothing, and so does a rule whose `src` selects no file.
+A file that a conflict prompt keeps at the project's own version still counts as copied.
+
+See [`dependencies`](#dependencies) for entry formats and where entries go.
+
+## Templates
+
+A rule with `"template": true` writes answers to `string` questions into its destination paths and into the text of its files.
+
+```json title="lpm.config.json"
+{
+  "configSchema": {
+    "name": { "type": "string", "label": "Resource name", "required": true }
+  },
+  "files": [
+    { "src": "templates/__lpm_name_kebab__.ts", "dest": "resources/", "template": true }
+  ]
+}
+```
+
+```ts title="templates/__lpm_name_kebab__.ts"
+export const __lpm_name_camel__Table = "__lpm_name_snake__";
+
+export interface __lpm_name_pascal__ {
+  id: string;
+}
+```
+
+With `?name=invoice-item`, `lpm add` writes `resources/invoice-item.ts`:
+
+```ts title="resources/invoice-item.ts"
+export const invoiceItemTable = "invoice_item";
+
+export interface InvoiceItem {
+  id: string;
+}
+```
+
+A token is `__lpm_`, a question name, an optional case suffix, and `__`.
+It is a valid identifier and file name, so the package's own sources still build and run their tests.
+
+| Token | `invoice-item` becomes |
+| --- | --- |
+| `__lpm_name__` | `invoice-item`, as answered |
+| `__lpm_name_pascal__` | `InvoiceItem` |
+| `__lpm_name_camel__` | `invoiceItem` |
+| `__lpm_name_kebab__` | `invoice-item` |
+| `__lpm_name_snake__` | `invoice_item` |
+| `__lpm_name_constant__` | `INVOICE_ITEM` |
+
+A token names a question with ASCII letters, digits, and single underscores.
+If a question's full name ends in a suffix, such as a question named `name_pascal`, the exact name wins, and the token writes that question's answer as given.
+Tokens work in `src` file and folder names and in `dest`.
+
+An answer that fills a token must be a name:
+
+- 1 to 64 characters.
+- An ASCII letter first, then ASCII letters and digits with single `_` or `-` between them.
+- No case of it can be a Windows device name. This rule refuses `con` and `aux`, and also `com-1`, which PascalCase writes as `Com1`.
+
+A name cannot end a string, start a comment (`//`, `/*`, `#`, `--`), or leave a folder, so LPM CLI writes it without escaping.
+`lpm add` applies this rule to every answer to a question that a template rule names.
+It refuses any other answer, from the package argument, a prompt, a saved answer, or a default.
+The prompt says why and asks again. A saved answer that breaks the rule is dropped with a warning.
+Errors do not repeat the answer.
+
+If a template rule copies files and its question has no answer, `lpm add` stops before it writes anything.
+The error names the package and the `?field=name` to pass.
+
+LPM CLI rewrites [imports](#importalias) before it fills tokens. So template files can import each other by their token paths, such as `./__lpm_name_kebab__`.
+Tokens are filled only at a template rule's destinations. A plain rule that copies the same file writes it with its tokens.
+Files that are not UTF-8 text, and files over 64 MiB, are copied as they are.
+
 ## `dependencies`
 
 ```json
 {
+  "configSchema": {
+    "icons": { "type": "select", "options": ["heroicons", "phosphor"], "default": "heroicons" },
+    "withMotion": { "type": "boolean", "default": false },
+    "withTests": { "type": "boolean", "default": false }
+  },
   "dependencies": {
     "icons": {
-      "lucide": ["lucide-react"],
-      "heroicons": ["@heroicons/react@^2"]
+      "heroicons": ["@heroicons/react@^2"],
+      "phosphor": ["@phosphor-icons/react@^2"]
     },
-    "withMotion": { "true": ["framer-motion@latest"] }
+    "withMotion": { "true": ["motion@^12"] }
+  },
+  "devDependencies": {
+    "withTests": { "true": ["vitest@^5"] }
   }
 }
 ```
 
-The outer key is a configuration field. The next key is a selected value.
-Its array lists dependencies to add to the consumer manifest.
-Multiple selections combine matching lists. Duplicate package names keep the first entry.
+Four declarations add dependencies to the consumer's `package.json`:
+
+| Declaration | New entries go to | Applies when |
+| --- | --- | --- |
+| Top-level `dependencies` map | `dependencies` | An answer matches its branch. |
+| Top-level `devDependencies` map | `devDependencies` | An answer matches its branch. |
+| A file rule's `dependencies` | `dependencies` | The [rule copies a file](#rule-dependencies). |
+| A file rule's `devDependencies` | `devDependencies` | The [rule copies a file](#rule-dependencies). |
+
+In a map, the outer key is a question and the next key is an answer. Its array lists dependencies.
+
+| Question | Branches that apply |
+| --- | --- |
+| Multi-select | Each selected option. Unanswered: every option. `?field=`: none. |
+| Boolean | `true` or `false`. Unanswered: `false`. |
+| Single select | The selected option. Unanswered or `?field=`: none. |
+| String | The exact answer. Unanswered: none. |
+| A key that `configSchema` does not declare | Every branch. |
+
+LPM CLI reads the `dependencies` map, then the `devDependencies` map, then the rules that copy files, in order.
+If several declarations name one package, the first one sets its version.
+The package goes to `dependencies` if any declaration needs it at runtime.
+[`lpm publish`](#what-lpm-publish-checks) refuses two different specifications for one package.
+
+An entry that the consumer's `package.json` already has, in any section, stays as it is.
+See [Dependency placement](/docs/packages/add#dependency-placement) for entries that an earlier `lpm add` or another source package wrote.
 
 | Dependency entry | Saved version |
 | --- | --- |
@@ -266,8 +448,11 @@ Multiple selections combine matching lists. Duplicate package names keep the fir
 | Tag, such as `react@latest` | Resolve the tag. Stable versions use save policy; prereleases save exact versions. |
 | Wildcard, such as `react@*` | Preserve `*`. |
 
+Pin the major version, such as `react@^19`.
+A bare name or a tag takes the major version that is current when the consumer runs `lpm add`, even if the copied code was written for an older one.
+
 Package-authored dependency entries must refer to registry packages.
-Local workspace, file, Git, and URL specifications are rejected.
+Workspace, catalog, `npm:` alias, file, Git, and URL specifications are rejected.
 Consumers can still use workspace specifications directly with [`lpm install`](/docs/packages/install).
 See [Save policy](/docs/packages/save-policy) for consumer defaults.
 
@@ -309,31 +494,81 @@ See [Interruption recovery](/docs/packages/add#interruption-recovery).
 
 ### Author opt-out of legacy fallback
 
-A declared `dependencies` field disables the manifest fallback, even if no branch matches.
+A declared `dependencies` map, `devDependencies` map, or rule-level list disables the manifest fallback, even if it is empty and even if nothing matches the answers.
 Use `{ "dependencies": {} }` to declare no automatically installed dependencies.
 
 ### Legacy fallback
 
-If `dependencies` is absent, configured delivery reads `dependencies` and `peerDependencies` from the package manifest.
+If the file declares no dependencies anywhere, configured delivery reads `dependencies` and `peerDependencies` from the package manifest and adds them to the consumer's `dependencies`.
 The declared version specifications follow the same source-package dependency rules.
+The author's `devDependencies` are never copied.
 A package without `lpm.config.json` does not use this automatic dependency fallback.
+
+## What `lpm publish` checks
+
+[`lpm publish`](/docs/packages/publish), including `--check` and `--dry-run`, and [`lpm stage publish`](/docs/packages/stage) check `lpm.config.json` against the files in the archive that they upload.
+They read template files from that archive.
+Errors stop the command with one list of every problem. Warnings do not stop it.
+
+```bash
+lpm publish --check
+lpm publish --check --json
+```
+
+| Error | Example |
+| --- | --- |
+| A condition on a rule whose `include` is not `when`. | `"condition"` without `"include": "when"` |
+| A condition, `defaultConfig`, or `dependencies` key that names no question, in a package with `configSchema`. | `"condition": { "theme": "dark" }` without a `theme` question |
+| A condition value, default, or `dependencies` answer key that the question can never take. | `"tests": "yes"` for a boolean |
+| An option that no answer can select. | An empty option, an option with a comma or surrounding spaces, or an option listed twice |
+| A `src` that names no file in the archive, a `src` outside the package, or a `dest` outside the install directory. | `"src": "../shared.ts"` |
+| Two rules that copy to one destination, or a file that another rule copies into as a folder. | Two `"dest": "button.tsx"` rules that one answer selects together |
+| A dependency specification that `lpm add` refuses, or two specifications for one package. | `"vitest@catalog:"`, or `clsx@^2` and `clsx@^1` |
+| A template token that names no question or a question that is not a `string`. | `__lpm_typo__` |
+| A default for a template question that is not a [name](#templates). | `"default": "My App"` |
+| Rules that select more than one million files in all, counting a file once for each rule that selects it. | Many `"src": "src/**"` rules in a large package |
+| For an LPM.dev Registry target, a value over a [publication limit](#lpmdev-registry-publication-limits). | 65 options in one question |
+
+The destination check uses the default answers, then each other answer of each boolean and single-select question that a condition reads, one question at a time.
+It also fills each template question with its own sample word.
+It compares destinations as the install directory names them: it ignores `.` segments, treats `\` as `/`, and ignores letter case.
+If a template file is missing from the archive, or the archive cannot be read back, the command stops.
+
+| Warning | Why |
+| --- | --- |
+| The file uses a [rule that needs LPM CLI 0.90.0](#rules-that-need-lpm-cli-0900). | Consumers on earlier versions cannot add the package. |
+| An optional question without a default that a condition or a `dependencies` map uses, in a file without those rules. | Earlier versions read an unanswered question differently. A default makes every version deliver the same files. |
+| A `string` question that no condition, `dependencies` map, or template uses. | Nothing reads the answer. |
+| A template rule whose paths and files hold no token. | The rule copies its files unchanged. |
+| A plain rule that copies to a path with a token. | Only a template rule fills tokens. |
+| A template file over 64 MiB. | `lpm add` copies it as it is. |
+| The rules select too many files to compare every answer. | The destination check stops after 10 million comparisons. |
+
+Without `--json`, the command prints each warning.
+`lpm publish --check --json` lists the warnings in a top-level `warnings` array, with the package skill notices.
+`lpm stage publish --json`, with or without `--dry-run`, lists them in `warnings`.
+A real `lpm publish --json` lists them in the `warnings` of the LPM.dev Registry target.
+
+`lpm add` does not run these checks, so a published package with one of these problems keeps installing as far as `lpm add` can deliver it.
 
 ## LPM.dev Registry publication limits
 
 LPM CLI accepts configuration files up to 16 MiB.
-LPM.dev Registry applies additional publication limits:
+LPM.dev Registry applies additional publication limits.
+For an LPM.dev Registry target, `lpm publish` checks them before the upload.
 
 | Item | Limit |
 | --- | --- |
-| Root configuration file and canonical JSON | 128 KiB each. |
+| Configuration file as compact JSON | 128 KiB. |
 | Labels, option values, option labels, import alias | 200 characters each. |
 | Options in one field | 64. |
 | Source path | 1–512 characters. |
 | Destination path | 512 characters. |
 | File rules | 1,000. |
 | Dependency entry | 200 characters. |
-| Entries in one dependency array | 200. |
+| Entries in one dependency array, in a map branch or a rule | 200. |
 
+Characters count as JavaScript counts string length, in UTF-16 code units.
 The Registry reads the physical configuration file from the uploaded tarball.
 Invalid JSON, invalid configuration, and non-regular configuration files fail publication.
 Separate metadata cannot replace or create that file.
@@ -354,12 +589,14 @@ Use the lpm-guide Source Config workflow to create lpm.config.json.
 Read the source files, package metadata, and internal imports.
 Define only the consumer choices that this package needs.
 Add deterministic non-interactive examples and check the file against the published schema.
+Run lpm publish --check and fix every error and warning it reports.
 ```
 
 ## See also
 
 - [Source packages](/docs/packages/source-packages)
 - [`lpm add`](/docs/packages/add)
+- [`lpm publish`](/docs/packages/publish)
 - [`lpm.json`](/docs/reference/lpm-json)
 - [JSON Schemas](/docs/reference/schemas)
 - [Publishing a package](/docs/guides/publishing-a-package)
