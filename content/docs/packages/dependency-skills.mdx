@@ -104,7 +104,7 @@ Skill policies use the [`lpm query` selector language](/docs/packages/query#sele
 | `:root > #agent-browser` | The skills of `agent-browser` when it is a direct dependency of the project or workspace member that installed it. |
 | `:workspace-root > :skills` | The skills of the workspace root's own direct dependencies. |
 | `:npm` or `:lpm` | Skills of packages outside or inside the `@lpm.dev` scope. |
-| `#agent-browser:not(:malware)` | The skills of `agent-browser` while the optional [Socket check](#optional-socket-check) calls the version clean. |
+| `#agent-browser:not(:malware)` | The skills of `agent-browser` while the optional [Socket.dev check](#optional-socketdev-check) calls the version clean. |
 | `:skills > #helper` | The skills of `helper` when a package that ships skills depends on it. |
 | `#a,#b` | Either selector. |
 
@@ -116,7 +116,7 @@ Skill selectors cannot use `:scripts`, `:built`, `:vulnerable`, `:deprecated`, o
 
 ### Missing data stays unknown
 
-Some selectors read data that a package can lack: a behavioral analysis for tags such as `:network`, a Socket verdict for `:malware`, or the list of skills of a package whose folder LPM CLI could not read. Such a selector is unknown for that package, not false. `:not()` keeps it unknown.
+Some selectors read data that a package can lack: a behavioral analysis for tags such as `:network`, a Socket.dev verdict for `:malware`, or the list of skills of a package whose folder LPM CLI could not read. Such a selector is unknown for that package, not false. `:not()` keeps it unknown.
 
 A skill links only when an `allow` entry is certainly true and no `deny` entry is true or unknown. A skill that an entry cannot decide yet is held as `needs_data`. A `deny` entry that is certainly true wins even while an `allow` entry is unknown.
 
@@ -156,11 +156,11 @@ A held skill is a skill that the policy allows but that LPM CLI does not link as
 | `name_conflict` | Another allowed package ships a skill with the same name. Neither links. | Yes, when one package stops shipping it or the policy stops allowing it. |
 | `unreadable` | LPM CLI could not read the skill directory or the package's `skills` folder. | Yes. The next install reads it again. |
 | `not_reviewed` | LPM.dev review has not approved these files of an LPM.dev skill, or LPM CLI has no record of the review on this machine. | Yes, when review approves it or an install fetches the record. |
-| `malware` | Socket reports the version as malware. | No. |
-| `awaiting_check` | Socket has not decided the version yet, or LPM CLI could not ask. | Yes, when Socket answers. |
-| `not_checkable` | No Socket verdict covers the installed files. | No. |
+| `malware` | Socket.dev reports the version as malware. | No. |
+| `awaiting_check` | Socket.dev has not decided the version yet, or LPM CLI could not ask. | Yes, when Socket.dev answers. |
+| `not_checkable` | No Socket.dev verdict covers the installed files. | No. |
 
-The last three reasons appear only with the [Socket check](#optional-socket-check) turned on.
+The last three reasons appear only with the [Socket.dev check](#optional-socketdev-check) turned on.
 
 ### Updates keep the earlier copy
 
@@ -307,32 +307,32 @@ lpm config lpm-skills --set false
 
 `lpm skills unlink` adds a `deny` entry for a package that links without an entry. `unlink --all` drops every `allow` entry, keeps the `deny` entries, and denies each LPM.dev package that still links on its own. The setting is personal. When you turn it off, installs stop fetching these skills and remove the links that LPM CLI made for them. The fetched files stay in `.lpm/skills/`.
 
-## Optional Socket check
+## Optional Socket.dev check
 
-LPM CLI can ask [Socket](https://socket.dev) about the npm package behind each skill before the skill links. The check is off by default. With the check off, no package information leaves your machine for it. The check applies to npm and other packages, never to `@lpm.dev/*` packages, which LPM.dev review covers.
+LPM CLI can ask [Socket.dev](https://socket.dev) about the npm package behind each skill before the skill links. The check is off by default. With the check off, no package information leaves your machine for it. The check applies to npm and other packages, never to `@lpm.dev/*` packages, which LPM.dev review covers.
 
 ```bash
-# Store a Socket API token and turn the check on
+# Store a Socket.dev API token, then turn the check on
 lpm login --socket
+lpm config set skills.security-provider socket
 
 # Or use a token from the environment, as in CI
 export SOCKET_CLI_API_TOKEN=<token>
-lpm config set skills.security-provider socket
 
-# Turn the check off and remove the stored token
-lpm logout --socket
+# Turn the check off
+lpm config set skills.security-provider none
 ```
 
-`lpm login --socket` asks for an organization token with the `packages:list` scope, or reads `--token`. It confirms the token with Socket's API, stores it with your other credentials, and turns the check on. `SOCKET_CLI_API_TOKEN`, or the older `SOCKET_SECURITY_API_TOKEN`, works without a stored token. You can also turn the check on or off in [`lpm config skills`](/docs/infra/config#skill-settings).
+`lpm login --socket` asks for an organization token with the `packages:list` scope, or reads `--token`. It confirms the token with Socket.dev's API and stores it with your other credentials; logging in or out never turns the check on or off. `SOCKET_CLI_API_TOKEN`, or the older `SOCKET_SECURITY_API_TOKEN`, works without a stored token. You can also turn the check on or off in [`lpm config socket`](/docs/infra/config#socketdev-settings), next to the [Socket.dev firewall](/docs/guides/socket-firewall).
 
-| Socket's answer for the installed version | Result |
+| Socket.dev's answer for the installed version | Result |
 | --- | --- |
 | Clean | The skill links as the policy allows. |
 | A `malware` or `gptMalware` alert | Held as `malware`. LPM CLI removes the earlier links. |
 | Still analyzing, no record, or LPM CLI could not ask | Held as `awaiting_check`. The earlier copy stays. |
 | No verdict covers the files | Held as `not_checkable`. |
 
-A Socket verdict covers only the release on the public npm registry. LPM CLI holds a skill as `not_checkable` when the package came from a local folder, a tarball URL, Git, or another registry, when the lockfile entry records no integrity, when the project patches the package, or when LPM CLI did not install the project.
+A Socket.dev verdict covers only the release on the public npm registry. LPM CLI holds a skill as `not_checkable` when the package came from a local folder, a tarball URL, Git, or another registry, when the lockfile entry records no integrity, when the project patches the package, or when LPM CLI did not install the project.
 
 A skill that pre-approves a command links only while every installed version of its package is a checkable npm release with a clean verdict. The command can run any of those versions.
 
@@ -347,23 +347,23 @@ LPM CLI keeps verdicts in `~/.lpm/cache/skill-checks/`, shared by every project 
 | Clean or malware | 1 day |
 | Still analyzing | 15 minutes |
 | No record | 1 hour |
-| Failed request | 15 minutes, or Socket's `Retry-After` between 1 minute and 1 day |
+| Failed request | 15 minutes, or Socket.dev's `Retry-After` between 1 minute and 1 day |
 
 LPM CLI forgets verdicts after 30 days. When another project records a verdict, the next install in this project applies it, online or offline.
 
-A clean verdict that is more than a day old keeps a linked copy while LPM CLI cannot ask Socket, with a warning. It never links a skill for the first time. Offline installs never ask Socket. `lpm skills sync` and `lpm skills link` ask at once, and `lpm login --socket` ends the wait after a failure.
+A clean verdict that is more than a day old keeps a linked copy while LPM CLI cannot ask Socket.dev, with a warning. It never links a skill for the first time. Offline installs never ask Socket.dev. `lpm skills sync` and `lpm skills link` ask at once, and `lpm login --socket` ends the wait after a failure.
 
-Socket's 401, 403, and 429 answers each produce their own message: a token that Socket refused, a missing scope or plan, or a rate or quota limit.
+Socket.dev's 401, 403, and 429 answers each produce their own message: a token that Socket.dev refused, a missing scope or plan, or a rate or quota limit.
 
 ### `:malware` in selectors
 
-With the check on, `:malware` reads Socket's verdicts, so `#pkg:not(:malware)` allows a package's skills only while its version is clean. With the check off, `:malware` is unknown, the skills that it decides are held as `needs_data`, and installs warn. For `:malware`, an `@lpm.dev/*` package counts as clean.
+With the check on, `:malware` reads Socket.dev's verdicts, so `#pkg:not(:malware)` allows a package's skills only while its version is clean. With the check off, `:malware` is unknown, the skills that it decides are held as `needs_data`, and installs warn. For `:malware`, an `@lpm.dev/*` package counts as clean.
 
 ### Endpoint and mirror
 
 | Variable | Effect |
 | --- | --- |
-| `LPM_SOCKET_API_URL` | Sends requests to another Socket-compatible endpoint. It must use HTTPS, or HTTP to a loopback address, without credentials, a query, or a fragment. It receives only a token from the environment, never the stored token. `lpm login --socket` refuses to run while it is set. |
+| `LPM_SOCKET_API_URL` | Sends requests to another Socket.dev-compatible endpoint. It must use HTTPS, or HTTP to a loopback address, without credentials, a query, or a fragment. It receives only a token from the environment, never the stored token. `lpm login --socket` refuses to run while it is set. |
 | `LPM_SOCKET_NPM_MIRROR` | Names an npm mirror that serves the public registry's packages unchanged. Packages from that exact registry root count as npm releases. |
 
 ## Global packages
