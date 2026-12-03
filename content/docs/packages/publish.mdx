@@ -161,6 +161,8 @@ Custom endpoints require HTTPS. HTTP is accepted only for loopback development r
 
 The global `--registry` selects the LPM.dev Registry endpoint. `--publish-registry` selects a custom npm-compatible target.
 
+A command line that can't work in any project exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error before lifecycle scripts run: a `--publish-registry` URL that can't be a publish registry, `--min-score` or `--wait` with target flags that leave out LPM.dev Registry, and `--provenance-file` with `--lpm`. When `lpm.json` selects the targets instead, the same conflicts fail with `publish`.
+
 ## Preview modes
 
 | Operation | `--check` | `--dry-run` |
@@ -285,7 +287,7 @@ npm, and LPM CLI versions before 0.82.0, send the tarball inside the publish req
 
 ## When LPM.dev Registry refuses a publish
 
-A publish to LPM.dev Registry and another target first asks LPM.dev Registry, and sends the size of the tarball. If LPM.dev Registry refuses the publish for good, for permission, payment, or size (HTTP 402, 403, or 413), the publish stops before any target publishes. These refusals are for:
+A publish to LPM.dev Registry and another target first asks LPM.dev Registry, and sends the size of the tarball. If LPM.dev Registry refuses the publish for good, for permission, payment, or size (HTTP 402, 403, or 413), the publish stops before any target publishes. The error names the preflight and keeps the code of its status, such as `forbidden` for a 403 or `http` for a 402 or 413. These refusals are for:
 
 - The storage, private-package limit, or billing of the account
 - The 2FA rule or IP allowlist of an organization
@@ -293,7 +295,7 @@ A publish to LPM.dev Registry and another target first asks LPM.dev Registry, an
 - The size of the tarball
 - The permission of the token
 
-Each target handles other answers when it publishes. One of these answers is a version that LPM.dev Registry already has, for example after a partial publish. LPM.dev Registry gives the `VERSION_EXISTS` code, or an older LPM.dev Registry gives only its message. The LPM.dev target then reports that answer and does not publish. The other targets publish.
+Each target handles other answers when it publishes. One of these answers is a version that LPM.dev Registry already has, for example after a partial publish. LPM.dev Registry gives the `VERSION_EXISTS` code, or an older LPM.dev Registry gives only its message. The LPM.dev target then reports [`version_exists`](#a-version-that-a-target-already-has) and does not publish. The other targets publish. A dry run reports `version_exists` too.
 
 Each target also handles these answers when it publishes:
 
@@ -310,6 +312,14 @@ Before any target publishes, the same publish then checks the [second factor](#l
 If LPM CLI cannot read the account, for example while LPM.dev Registry is unavailable, the other targets still publish. The LPM.dev target tries again and reports its own result.
 
 This first question counts the tarball. When the publish arrives, LPM.dev Registry also counts the content that it derives from the tarball: the README, skill content, and for a Swift package, its source archive, raw `Package.swift`, and manifest bundle. As a result, LPM.dev Registry can still refuse a publish that is within that much of the limit. API docs and LLM context, which it derives later, also count toward storage. `--dry-run` asks the same question and fails on any refusal.
+
+## A version that a target already has
+
+A target that already has the version fails with `version_exists`, and publishes nothing. A CI job that publishes the same version again, for example after a partial publish, can treat that target as done.
+
+LPM.dev Registry says so with its `VERSION_EXISTS` code. An npm-compatible registry, including npm, GitHub Packages and GitLab, can refuse a publish with wording that reads like a duplicate for other reasons. LPM CLI then looks up the version in that registry, with the same credential, and reports `version_exists` only when the registry has it.
+
+If the registry doesn't have the version, but its refusal says that the version was published before, the version was unpublished, and its number can't be published again. The target fails with the code of the refusal's status, `forbidden` for a 403 or `publish` for a 409, and the message says to publish a new version. Any other refusal also keeps the code of its status. If the lookup itself fails, the message says that LPM CLI couldn't check the version.
 
 ## Credentials and OTP
 
@@ -334,6 +344,8 @@ lpm login --login-registry https://gitlab.example.com/api/v4/projects/12345/pack
 
 Trailing slashes do not create a separate credential scope. Different registry paths do.
 
+A target without a credential fails with `auth_required`. The message says how to provide the credential, such as `GITHUB_TOKEN` or `lpm login --npm`.
+
 ### LPM.dev Registry second factor
 
 An account with 2FA confirms each publish to LPM.dev Registry with a passkey or an authenticator app:
@@ -353,6 +365,8 @@ An organization that requires 2FA accepts either factor.
 
 npm-compatible publishing supports browser-based and interactive OTP challenges. `publish.npm.otpRequired` requests OTP before the first upload attempt. For non-interactive npm publication, use an automation token or Trusted Publishing.
 
+With `--json` or `--yes`, or without a terminal, LPM CLI can't answer npm's challenge. The target fails with `otp_required` for a one-time password, or `browser_approval_required` for a browser approval, and its `help` says what to do. `--otp` doesn't go to npm.
+
 Publish redirects preserve an upload body only within the original registry directory and origin. A `303` redirect drops the body. See the [redirect transport policy](/docs/registries#redirect-transport-policy).
 
 ### npm Trusted Publishing
@@ -362,7 +376,7 @@ For the public npm registry, LPM CLI can exchange CI identity for a short-lived 
 - GitHub Actions: grant `permissions: id-token: write`.
 - Other supported npm providers: set `NPM_ID_TOKEN` with audience `npm:registry.npmjs.org`.
 
-If the exchange fails and a normal npm token exists, LPM CLI uses that token. Otherwise, the exchange error stops publication.
+If the exchange fails and a normal npm token exists, LPM CLI uses that token. Otherwise, the exchange error stops publication, with its own code: `oidc` when the CI provides no usable identity token, `registry` when npm refuses the exchange or its answer can't be used, or `network` when a request got no answer.
 
 Custom targets, GitHub Packages, and GitLab use token authentication. Trusted Publishing also supports [`lpm stage publish`](/docs/packages/stage), but not stage inspection or approval commands.
 
@@ -376,11 +390,11 @@ lpm publish --npm --no-provenance --yes
 
 Generated provenance requires a supported CI identity with audience `sigstore`. GitHub Actions uses `id-token: write`. GitLab uses `SIGSTORE_ID_TOKEN` from an `id_tokens` entry. `LPM_GITLAB_OIDC_TOKEN` remains a legacy alias.
 
-Signing or transparency-log failure stops the affected upload. LPM CLI does not silently publish that target without requested provenance.
+Signing or transparency-log failure stops the affected upload with `provenance_signing`. LPM CLI does not silently publish that target without requested provenance. A missing or unusable CI identity token fails with `oidc`.
 
 npm-compatible provenance requires effective `public` access. `restricted` access fails before signing, file validation, or upload.
 
-`--provenance-file` accepts a verified Sigstore bundle up to 10 MiB. Its subject and SHA-512 digest must match the final target artifact. Any target selection containing LPM.dev Registry rejects this flag, including mixed selections.
+`--provenance-file` accepts a verified Sigstore bundle up to 10 MiB. Its subject and SHA-512 digest must match the final target artifact. A bundle that can't be read or doesn't match fails with `provenance_signing`. Any target selection containing LPM.dev Registry rejects this flag, including mixed selections.
 
 The three provenance flags are mutually exclusive. Configuration priority is:
 
@@ -393,7 +407,7 @@ The three provenance flags are mutually exclusive. Configuration priority is:
 
 For the environment Boolean, only exact lowercase `true` enables signing. An empty value is unset. Other nonempty values disable it. Conflicting uppercase and lowercase values cause an error.
 
-Boolean and file settings cannot combine across npm configuration layers. Repository-configured bundle paths must be relative and stay inside the project. `--no-provenance` disables configured signing for one run.
+Boolean and file settings cannot combine across npm configuration layers. Repository-configured bundle paths must be relative and stay inside the project. Provenance settings in npm configuration, `NPM_CONFIG_*` variables or `publishConfig` that conflict or can't be used fail with `config`. `--no-provenance` disables configured signing for one run.
 
 ## Publication review and `--wait`
 
@@ -446,7 +460,9 @@ lpm publish --npm --check --json
 lpm publish --npm --yes --json
 ```
 
-Check output includes `success`, `check`, `targets`, and `quality`. Real publication reports per-target upload results. `publication_wait` records the wait result separately from upload success. Earlier preparation failures use the standard [JSON error format](/docs/reference/exit-codes).
+Check output includes `success`, `check`, `targets`, and `quality`. Real publication reports `success` and per-target `results`. Each result has `registry`, the target, with `success` and `error`. A failed target adds `error_code`, the code that the same failure has as a command error, and `help` when the error says what to do; the terminal prints that help under the failure. `publication_wait` records the wait result separately from upload success. Earlier preparation failures use the standard [JSON error format](/docs/reference/exit-codes).
+
+A publish to LPM.dev Registry alone that needs a one-time password or a browser approval it can't ask for reports `otp_required` or `browser_approval_required` in its result. Preparation and package refusals, such as a secret scan that hit its limit, contents, limits or the quality gate, are `publish`. A secret scan that finds secrets prints its own `secret_scan_failed` document instead, with no `error_code`, and exits `1`.
 
 `quality` is `null` without an LPM.dev Registry target. Otherwise it includes `schemaVersion` (the format of this object, now 1), `ecosystem`, `rulesVersion`, `preflightScore` (the share `--min-score` compares, rounded down), `archivePoints`, `archiveMaxPoints`, `registryMaxPoints`, and `checks`, every check in report order. Each check has `id`, `category`, `label`, `points`, `maxPoints`, and `status`: `passed`, `partial`, `failed`, `pending` for an archive check that lacks its evidence, or `after_publish` for a check LPM.dev Registry runs after the upload. Archive checks add `detail`, and a check that lost points adds `tip`.
 
