@@ -198,18 +198,18 @@ A capability or finding that only test files show is reported as tests only, wit
 A test file counts as package code when the package runs it:
 
 - The package's install or uninstall scripts, or its `main`, `module`, `browser`, `bin`, `exports`, or `imports` fields, name it. A field that names a directory names its `index` file, as Node resolves it, and a pattern such as `./tests/*.js` names the files it matches.
-- Code the package runs names it as a path, as a `require`, an `import`, a forked script, or a command does, directly or through other test files it reaches. Paths resolve from the file that names them and from the package root, in any letter case, and a path to a test directory names every test file in it. A path that leaves the package and comes back under the package's own name counts, and so does a module the package bundles in a `node_modules` directory, such as `require("test")` with `node_modules/test`.
+- Code the package runs names it as a path, as a `require`, an `import`, a forked script, or a command does, directly or through other test files it reaches. A path resolves from the file that names it and, unless it starts with `./` or `../`, from the package root too, in any letter case, and a path to a test directory names every test file in it. A path that leaves the package and comes back under the package's own name counts, and so does a module the package bundles in a `node_modules` directory, such as `require("test")` with `node_modules/test`.
 - A working directory counts too: a `cd` in a command or install script, a `cwd` option, or `process.chdir`. So do the scripts an install script runs by name, such as `npm run setup` or `npm test`, with their `pre` and `post` scripts.
 - A `package.json` in one of the package's directories, in any letter case, names files the same way, through its `main`, `module`, `browser`, `exports`, and `imports` fields and their subpath patterns, as Node reads it when code loads that directory, such as `require("./lib")`, or loads it by its `name`. One in a test directory, such as a fixture's, counts once a path reaches it.
 
 LPM CLI counts every test file as package code when it can't tell which ones the package runs:
 
 - Code the package runs loads a module from a name it computes, hands `require` on as a value, or starts a forked script or a `worker_threads` worker from a path or working directory it computes. A worker that runs code (`eval`) counts too, and so does a fork or worker whose `execArgv`, or a fork whose `NODE_OPTIONS`, isn't spelled out, since `--require` and `--import` load what they name. A path built from fixed strings, `__dirname`, or `import.meta.url` isn't computed.
-- A file of code the package runs wasn't read whole.
-- An install script, or a script it runs by name, hands a script to a shell or to another language's interpreter, such as `bash ./setup.sh` or `python setup.py`, gives `node` code to run with `-e` or on its input, builds its words with backticks or `$(…)`, or runs `make` or a package file without an extension.
+- A file of code the package runs wasn't read whole, or names more than 256 paths or 16 KiB of them, or the paths the package's code names come to more than 4 MiB.
+- An install script, or a script it runs by name, hands a script to a shell or to another language's interpreter, such as `bash ./setup.sh` or `python setup.py`, gives `node` code to run with `-e` or `-p` or on its input, names the script it runs through a variable, such as `node $SCRIPT`, builds its words with backticks or `$(…)`, or runs `make` or a package file without an extension. So does an install script that runs more than 64 scripts by name.
 - A path the package runs leads to a test file a scan limit left unread.
 - The manifest's scripts and fields match the package's test file paths too many times to check, or its test file paths are too long to check together.
-- The package has more than 1,024 `package.json` files below its root, one in a code directory can't be read, or together they name too many files to check.
+- The package has more than 1,024 `package.json` files below its root, one of them can't be read at all, one in a code directory or that a path reaches isn't valid JSON, or together they name too many files to check.
 
 LPM.dev Registry marks its tags the same way.
 
@@ -227,7 +227,8 @@ An audit can find no threats and still have incomplete coverage. Missing package
 An incomplete source audit prints `Audit incomplete` and exits with code `1`, regardless of `--fail-on` or `--level`.
 
 The source scan covers JavaScript and TypeScript files.
-A script whose extension doesn't say what it is, such as `bin/cli` or `bin/cli.sh`, counts too when its first line is a `#!` line that runs Node.js, Bun, Deno, tsx, or ts-node. Files whose extension marks them as data, documents, media, native code, or another language's source are never read this way.
+A script whose extension doesn't say what it is, such as `bin/cli` or `bin/cli.sh`, counts too when its first line is a `#!` line that runs Node.js, Bun, zx, Deno, tsx, or ts-node, directly or through `env`, `npx`, `pnpx`, or `bunx`. Files whose extension marks them as data, documents, media, native code, or another language's source are never read this way.
+A JavaScript file that doesn't parse and contains a JSX closing tag, such as `</a>` or `<a />`, is parsed again as JSX, which React and React Native packages ship in `.js` files.
 It keeps these resource limits:
 
 - Full analysis stops at 4 MiB for one file. Larger files receive a sample from each end.
@@ -235,7 +236,6 @@ It keeps these resource limits:
 - Its test files have a separate 12.5 MiB budget and a 1,250-file limit, so tests can't use up the budget for the package's code.
 - The scan reads a package's own files first, then the dependencies it bundles, then its tests.
 - A sampled file counts toward the file limit. It does not count as a fully scanned file.
-- A JavaScript file that doesn't parse and contains a JSX closing tag, such as `</a>` or `<a />`, is parsed again as JSX, which React and React Native packages ship in `.js` files.
 - A file nested too deeply to parse within 64 MiB of stack, or to analyze within 256 MiB, is read with pattern checks only, and counts as unsupported syntax.
 - So is a file whose names would take more than 16 scope lookups per byte to bind and resolve, with at least 1,048,576 allowed per file, such as one that nests its references, `var` declarations or labelled jumps thousands of scopes or labels deep. Real code takes fewer than 2 per byte.
 - The data-flow checks behind findings such as credential exfiltration get one step per byte of a file, and at least 65,536. A file that needs more keeps the findings already made and counts as unsupported syntax. Real code needs fewer than 100.
