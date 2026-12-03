@@ -36,7 +36,7 @@ For configurable packages, it also asks for package choices.
 | File | Purpose |
 | --- | --- |
 | `package.json` | Package name, version, archive contents, and default consumer dependencies. |
-| `lpm.config.json` | Source selection, destinations, prompts, import aliases, and conditional dependencies. |
+| `lpm.config.json` | Source selection, destinations, prompts, templates, import aliases, and the dependencies that the copied files need. |
 | [`lpm.json`](/docs/reference/lpm-json) | Optional project tasks and publication targets. It has no source-delivery block. |
 
 The two `files` fields have separate purposes.
@@ -202,22 +202,18 @@ Replace the delivery configuration with this complete variant configuration:
       "src": "src/button.jsx",
       "dest": "button.jsx",
       "include": "when",
-      "condition": { "variant": "basic" }
+      "condition": { "variant": "basic" },
+      "dependencies": ["react@^18.0.0 || ^19.0.0", "clsx@^2.1.1"]
     },
     {
       "src": "src/animated-button.jsx",
       "dest": "button.jsx",
       "include": "when",
-      "condition": { "variant": "animated" }
+      "condition": { "variant": "animated" },
+      "dependencies": ["react@^18.0.0 || ^19.0.0", "clsx@^2.1.1", "motion@^12"]
     },
     { "src": "src/button.css", "dest": "button.css" }
-  ],
-  "dependencies": {
-    "variant": {
-      "basic": ["react@^18.0.0 || ^19.0.0", "clsx@^2.1.1"],
-      "animated": ["react@^18.0.0 || ^19.0.0", "clsx@^2.1.1", "motion@^12"]
-    }
-  }
+  ]
 }
 ```
 
@@ -225,11 +221,13 @@ Replace the delivery configuration with this complete variant configuration:
 It uses the LPM CLI prompt format. It is separate from the JSON Schema that checks `lpm.config.json`.
 
 Each selected variant delivers one component as `button.jsx`.
-The required field and default also make unattended installation deterministic.
+Each rule lists the packages that its file imports, so `motion` arrives only with the animated button.
+Dependencies on rules need LPM CLI 0.90.0 or newer. See [Rules that need LPM CLI 0.90.0](/docs/reference/lpm-config-json#rules-that-need-lpm-cli-0900).
 
-Explicit package query values override `defaultConfig`, which overrides the field's `default`.
-An unset optional condition key keeps its conditional files.
-Give variant fields explicit defaults so their file selection stays predictable.
+The required field and default make unattended installation deterministic.
+An answer in the package argument wins over the consumer's [saved answer](/docs/packages/add#saved-answers), which wins over `defaultConfig` and the field's `default`.
+An unanswered single select selects no variant, so give a variant question a default or make it required.
+See [Unanswered questions](/docs/reference/lpm-config-json#unanswered-questions).
 
 After publication, consumers can choose the variant in the wizard:
 
@@ -248,20 +246,32 @@ lpm add '@acme/source-button?variant=animated'
 
 This command skips the variant question. The remaining wizard prompts still apply.
 Quote package arguments that contain query values.
-See [Pre-answer prompts](/docs/packages/add#pre-answer-prompts) for encoding and multiple selections.
+See [Answer the questions](/docs/packages/add#answer-the-questions) for encoding and multiple selections.
 
 ## Declare consumer dependencies
 
-The quickstart configuration omits `dependencies`.
-For configured packages, LPM CLI then reads `dependencies` and `peerDependencies` from the package manifest.
+The quickstart configuration declares no dependencies.
+For configured packages, LPM CLI then reads `dependencies` and `peerDependencies` from the package manifest and adds them to the consumer's `dependencies`.
 It does not copy the author's `devDependencies` into the consumer manifest.
+
+Declare dependencies in `lpm.config.json` to control them:
+
+| Declaration | Use it for |
+| --- | --- |
+| A rule's `dependencies` | Packages that the rule's files import at runtime. They arrive only with those files. |
+| A rule's `devDependencies` | Packages that the rule's files need only for development, such as a test runner for delivered tests. |
+| Top-level `dependencies` or `devDependencies` map | Packages keyed to an answer instead of a file. |
+
+Any declaration, even an empty one, replaces the manifest fallback completely.
+If nothing matches the answers, LPM CLI does not fall back to the manifest.
+Each rule must list every package that its files import.
 
 The receiving project needs `package.json` before automatic dependency installation.
 The default package manager is LPM CLI.
 
-A declared `dependencies` map replaces the manifest fallback completely.
-Each matching branch must include the shared dependencies that its source needs.
-If no branch matches, LPM CLI does not fall back to the manifest.
+New entries go to the section that their declaration names.
+A package that any declaration needs at runtime goes to `dependencies`.
+An entry that the consumer already has stays as it is. See [Dependency placement](/docs/packages/add#dependency-placement).
 
 Consumers can skip dependency changes for one run:
 
@@ -273,6 +283,130 @@ For a package that needs no consumer dependencies, set `"dependencies": {}` in `
 This explicit field disables the package manifest fallback.
 
 A dependency version that LPM CLI can't read, or a `workspace:` selector, from `lpm.config.json` or the package manifest, fails `lpm add` with `source_package` and exit status `1`; an invalid dependency name fails with `invalid_package_name`. It's the package's data, not a mistake on the command line.
+
+## Recipes
+
+### Ship tests with a development dependency
+
+Deliver a date helper in two variants, and a test for it behind a yes/no question:
+
+```json title="lpm.config.json"
+{
+  "$schema": "https://cli.lpm.dev/schemas/lpm.config.json",
+  "type": "source",
+  "configSchema": {
+    "dates": { "type": "select", "label": "Date helper", "options": ["intl", "dayjs"] },
+    "tests": { "type": "boolean", "label": "Include tests?", "default": false }
+  },
+  "files": [
+    { "src": "src/slugify.ts", "dest": "slugify.ts" },
+    {
+      "src": "src/format-date.intl.ts",
+      "dest": "format-date.ts",
+      "include": "when",
+      "condition": { "dates": "intl" }
+    },
+    {
+      "src": "src/format-date.dayjs.ts",
+      "dest": "format-date.ts",
+      "include": "when",
+      "condition": { "dates": "dayjs" },
+      "dependencies": ["dayjs@^1"]
+    },
+    {
+      "src": "tests/format-date.test.ts",
+      "dest": "__tests__/",
+      "include": "when",
+      "condition": { "tests": true, "dates": ["intl", "dayjs"] },
+      "devDependencies": ["vitest@^5"]
+    }
+  ]
+}
+```
+
+The list `["intl", "dayjs"]` matches either variant.
+The test rule also needs `tests` to be `true`, because every key of a condition must match.
+`dates` is optional and has no default, so an unanswered `dates` copies no date helper and no test.
+
+| Answers | Files | `package.json` changes |
+| --- | --- | --- |
+| `--yes` | `slugify.ts` | None |
+| `?tests=true` | `slugify.ts` | None. No test is copied, so `vitest` is not added. |
+| `?dates=dayjs` | `slugify.ts`, `format-date.ts` | `dayjs` in `dependencies` |
+| `?dates=dayjs&tests=true` | `slugify.ts`, `format-date.ts`, `__tests__/format-date.test.ts` | `dayjs` in `dependencies`, `vitest` in `devDependencies` |
+
+Both variants land at `format-date.ts`. The test works with either one only when it imports that delivered path, `../format-date` from `__tests__/`; an import of one variant's source, such as `../src/format-date.intl`, is rewritten only when that variant is delivered.
+
+### Key dependencies to an answer
+
+When a package follows an answer instead of a file, use the top-level maps:
+
+```json title="lpm.config.json"
+{
+  "configSchema": {
+    "icons": { "type": "select", "options": ["heroicons", "phosphor"], "default": "heroicons" },
+    "stories": { "type": "boolean", "default": false }
+  },
+  "files": [{ "src": "src/**", "dest": "ui" }],
+  "dependencies": {
+    "icons": {
+      "heroicons": ["@heroicons/react@^2"],
+      "phosphor": ["@phosphor-icons/react@^2"]
+    }
+  },
+  "devDependencies": {
+    "stories": { "true": ["@storybook/react@^9"] }
+  }
+}
+```
+
+The outer key is a question and the next key is an answer.
+With the defaults, `--yes` adds `@heroicons/react` to `dependencies` and no Storybook package.
+`?stories=true` also adds `@storybook/react` to `devDependencies`.
+The `devDependencies` map needs LPM CLI 0.90.0 or newer.
+
+### Fill names with a template
+
+A template rule writes a text answer into file names and code:
+
+```text
+templates/
+├── __lpm_name_kebab__.ts
+└── __lpm_name_kebab__-store.ts
+```
+
+```ts title="templates/__lpm_name_kebab__.ts"
+export interface __lpm_name_pascal__ {
+  id: string;
+}
+```
+
+```ts title="templates/__lpm_name_kebab__-store.ts"
+import type { __lpm_name_pascal__ } from "./__lpm_name_kebab__";
+
+export const __lpm_name_camel__Store = new Map<string, __lpm_name_pascal__>();
+```
+
+```json title="lpm.config.json"
+{
+  "$schema": "https://cli.lpm.dev/schemas/lpm.config.json",
+  "type": "source",
+  "configSchema": {
+    "name": { "type": "string", "label": "Resource name", "required": true }
+  },
+  "files": [{ "src": "templates/**", "dest": "resources", "template": true }]
+}
+```
+
+```bash
+lpm add '@acme/resource?name=invoice-item' --path src --yes
+```
+
+This command writes `src/resources/invoice-item.ts` and `src/resources/invoice-item-store.ts`.
+The store file imports `./invoice-item`, or the same file through your import alias when the project has one, and exports `invoiceItemStore`.
+
+The tokens are valid names before `lpm add` fills them, so your own type check and tests run on the templates as they are.
+The answer must be a name, such as `invoice-item` or `InvoiceItem`. See [Templates](/docs/reference/lpm-config-json#templates) for the tokens, their cases, and the answer rule.
 
 ## Check and publish the package
 
@@ -292,7 +426,12 @@ lpm publish --npm --check
 
 The check prepares the package and checks its configuration without lifecycle scripts, registry requests, or uploads.
 If your publication scripts generate files, generate those files before this check.
-This check does not exercise consumer file selection or dependency installation.
+
+The check compares `lpm.config.json` with the files in the archive.
+Every `src` must name a file, destinations must not collide for the default answers or one changed answer, and conditions, defaults, dependencies, and template tokens must agree with the questions.
+An error stops the publish with a list of every problem. A warning, such as a rule that needs LPM CLI 0.90.0, does not.
+See [What `lpm publish` checks](/docs/reference/lpm-config-json#what-lpm-publish-checks).
+The check does not install the package in a consumer project.
 
 If the root `lpm.config.json` is valid, [`lpm publish`](/docs/packages/publish) includes it automatically.
 This rule also applies without a matching entry in `package.json > files`.
@@ -386,8 +525,10 @@ Local directories, tarballs, and shadcn registry JSON URLs are not source-delive
 
 To test an update, publish a new version.
 Then run the command again with the same destination.
+The consumer's [saved answers](/docs/packages/add#saved-answers) carry over, and the prompts start at them.
 Unchanged tracked files update automatically. Edited files require interactive confirmation or `--force` to overwrite.
 `--yes` alone preserves edited files in unattended commands.
+Files and dependencies that the new version or answers no longer select are removed, unless you changed them since delivery, and the command lists each change with `+`, `~`, or `-`.
 See [Updates and file conflicts](/docs/packages/add#updates-and-file-conflicts).
 
 When `lpm add` refuses the package, it fails with the [`source_package`](/docs/reference/exit-codes#error-code-reference) error code: a configuration value outside the package's schema, a destination outside the project, in a reserved directory or with a name Windows can't create, or an inconsistent `lpm-sources.json` record. The error names the rule, the declared keys or the accepted values, and doesn't repeat a rejected configuration value.
@@ -418,11 +559,46 @@ Remove `--dry-run` to apply the selection.
 | Flag | Purpose |
 | --- | --- |
 | `--path <DIR>` | Supply the install directory instead of the wizard prompt. |
-| `--yes` | Skip prompts and use package defaults for unanswered choices. |
+| `--yes` | Skip prompts. Use saved answers, then package defaults. |
 | `--dry-run` | Preview file actions without project changes or dependency installation. |
-| `--json` | Skip prompts, apply defaults, and print machine-readable output. |
+| `--json` | Skip prompts, use saved answers and defaults, and print machine-readable output. |
 
 See [`lpm add`](/docs/packages/add#flags) for the complete flag reference.
+
+## Quality score
+
+LPM.dev Registry scores each release out of 100 points. See [`lpm quality`](/docs/packages/quality).
+A JavaScript package is scored as a source package when its archive has a root `lpm.config.json` or a `package.json > lpm > source` field, unless `lpm.config.json` sets `"type": "package"`.
+Its report says `"delivery": "source"`.
+
+A source package never serves entry points, so its rubric reads the files that `lpm add` copies instead.
+The copied files are every file that a rule copies for some answer, or the files that `lpm add` copies from a package without rules.
+These checks take the place of an installed package's Install command, Usage example, API docs, and Lean install checks and of its entry-point checks (Entry points exist, Type declarations, ESM entry, Exports map, Side effects declared, and Node.js engines):
+
+| Check | Points | Earned by |
+| --- | ---: | --- |
+| Add command | 3 | A README code block runs `lpm add <name>`. `lpm install` and `npm install` do not deliver a source package. |
+| Usage example | 5 | A `js` or `ts` README block imports a copied file by its path, such as `@/lib/cn` (2 points), and uses only names that the file exports (5 points). |
+| API docs | 10 | Doc comments of 20 characters or more on the exports of the copied files, tests aside. 80% of exports earn 10 points, 50% earn 6, 20% earn 3. |
+| Valid lpm.config.json | 6 | The file passes the [checks that `lpm publish` runs](/docs/reference/lpm-config-json#what-lpm-publish-checks). |
+| TypeScript sources | 10 | The copied files are TypeScript, or come with a copied `.d.ts` file where they land. All earn 10 points, at least half earn 5. |
+| Declared imports | 6 | `lpm.config.json` declares every package that the copied files import, tests aside, for some answer, or the package manifest fallback covers it; the fallback counts only for a package with an `lpm.config.json`. Node.js built-ins and imports of copied files need nothing. |
+| Tests | 4 | `lpm add` copies a JavaScript or TypeScript test file for some answer: one in a test directory such as `tests` or `__tests__`, or one named like `*.test.ts` or `*.spec.ts`. Put its runner, such as `vitest`, in that rule's `devDependencies` so the tests run where they land. |
+| Lean install | 6 | Counts the packages that `lpm add --yes` adds to `dependencies` with the default answers. None earn 6 points; up to 2 earn 5, 5 earn 4, 10 earn 3, 20 earn 2, 40 earn 1. |
+
+The other checks, and the category totals, are the same as for an installed package: Docs 32, API 26, Provenance 12, and Health 30.
+A package marked as a source package only by `package.json` > `lpm` > `source` has no `lpm.config.json`, so it earns nothing for Valid lpm.config.json, and Declared imports fails for any package that its files import.
+The archive checks are worth 83 points, and LPM.dev Registry checks 17 more after publication.
+A package that `lpm add` refuses, such as one whose `lpm.config.json` breaks the schema, earns no points from the checks that read the copied files.
+Swift packages use one rubric for both deliveries.
+
+Run the archive checks before you publish:
+
+```bash
+lpm publish --lpm --check
+```
+
+`--check` lists every check with how to earn its points. See [`lpm publish`](/docs/packages/publish#package-contents-and-validation).
 
 ## Prompts for your agent
 
@@ -442,10 +618,12 @@ Include lpm.config.json and the required source files in package.json files.
 Map source files to unique destinations inside the consumer directory.
 Define only consumer choices that the existing source supports.
 Give conditional variant fields explicit defaults for unattended installation.
-If you declare conditional dependencies, include every dependency that each branch needs.
+List the packages that each rule's files import in that rule's dependencies or devDependencies.
 Use supported import rewriting for internal imports.
+Use template rules only for names that consumers choose.
 Keep source delivery separate from project configuration in lpm.json.
-Add a local publication check and consumer recipes for every variant.
+Run lpm publish --check and fix every error and warning that it reports.
+Add consumer recipes for every variant.
 Report unsupported requirements before changing the design.
 Do not publish the package.
 ```
@@ -459,8 +637,8 @@ Compare the configuration with https://cli.lpm.dev/schemas/lpm.config.json.
 Make sure that every selected file exists in the published package.
 Make sure that each supported choice selects files with unique destinations.
 Make sure that selected files include their internal imports and required assets.
-Make sure that each dependency branch includes its shared dependencies.
-Run lpm publish --npm --check --json.
+Make sure that each rule declares every package that its files import.
+Run lpm publish --npm --check --json and report each entry in warnings.
 For a published test version, preview every variant in a separate consumer project.
 Exercise real delivery, application builds, and updates after an intentional local edit.
 Record the commands, selected files, and failures.
@@ -475,4 +653,5 @@ Do not publish the package.
 - [`lpm.config.json`](/docs/reference/lpm-config-json) — the complete configuration reference
 - [JSON Schemas](/docs/reference/schemas) — editor schemas and local exports
 - [`lpm publish`](/docs/packages/publish) — publication targets and checks
+- [`lpm quality`](/docs/packages/quality) — read a published package's quality score
 - [Package distribution](/docs/packages/package-distribution) — LPM.dev Registry access modes
