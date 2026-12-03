@@ -1,0 +1,131 @@
+---
+title: Socket.dev firewall
+description: Check npm packages with your Socket.dev security policy before they download.
+---
+
+The Socket.dev firewall asks [Socket.dev](https://socket.dev) what your organization's security policy does about each npm package version before LPM CLI downloads it. A version with an alert the policy blocks stops the command. Alerts the policy warns about install with a warning. It needs a Socket.dev organization token.
+
+```bash
+lpm login --socket
+lpm config set socket.firewall true
+lpm install
+```
+
+```
+› Installing 148 packages - Socket.dev Firewall active
+```
+
+Turn it on in the guided editor with `lpm config` → **Integrations** → **Socket.dev**, or with `lpm config socket`. The firewall is off by default.
+
+## What each answer does
+
+The organization's Socket.dev security policy decides the action for each alert type. LPM CLI follows it:
+
+| Socket.dev policy action on an alert | Result |
+| --- | --- |
+| `error` | The command stops before the version downloads, with `socket_firewall_blocked`. |
+| `warn` | The version installs. LPM CLI lists it with its alerts. |
+| `monitor`, `ignore`, or no alert | The version installs. |
+| No verdict yet: Socket.dev is still scanning the version, or has no record of it | The version installs and is reported as unchecked. LPM CLI asks again after 15 minutes. If your policy blocks `pendingScan` or `notFound`, the version is blocked instead. |
+
+```
+✖ Blocked by Socket.dev Firewall
+  reason   1 package blocked by Socket.dev Firewall
+  blocked  evil@1.0.0 - malware
+  report   https://socket.dev/npm/package/evil/overview/1.0.0
+  note     your Socket.dev security policy decides what it blocks; change it on socket.dev, or turn the firewall off with `lpm config socket`
+```
+
+The firewall checks the public npm versions a command downloads: `lpm install`, `lpm install -g`, `lpm add`, [`lpm dlx`](/docs/dev/dlx), `lpm download`, `lpm fetch`, and `--offline` installs. It never checks `@lpm.dev/*` packages, local folders, Git sources, or other registries. An install that downloads nothing checks nothing.
+
+A tarball URL on the public npm registry (`registry.npmjs.org`, `registry.npmjs.com`, or `registry.yarnpkg.com`) is checked as the version its path names, such as `https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz`, before it downloads. While the firewall is on and has a Socket.dev token it can use, a URL there that names no package version is refused; depend on the package by name and version instead. Tarball URLs on other hosts aren't checked.
+
+To allow a version Socket.dev blocks, change the alert's action in your organization's Socket.dev policy. [`lpm firewall bypass`](/docs/infra/firewall-bypass) applies only to LPM Firewall.
+
+## When Socket.dev can't answer
+
+The command continues and says which packages went unchecked:
+
+```
+⚠ Socket.dev Firewall couldn't check 148 packages: Socket.dev's rate limit or API quota for the organization is used up for now; installing without its verdicts
+```
+
+That covers a used-up quota, a refused token, a network failure, an answer that takes more than 20 seconds, a version Socket.dev has no verdict for yet, and `--offline`. An offline install still applies the answers LPM CLI already holds, so a version Socket.dev blocked within the hour stays blocked.
+
+With the firewall on and no token, LPM CLI asks nothing and shows no badge:
+
+```
+⚠ Socket.dev Firewall is on, but no Socket.dev token is set; packages aren't checked (run `lpm login --socket`)
+```
+
+With [`LPM_SOCKET_API_URL`](/docs/reference/env-vars) set, each install names the API it asks instead of Socket.dev's. A value LPM CLI can't use leaves packages unchecked, with the reason.
+
+## Quota and caching
+
+Each Socket.dev lookup spends 100 units of the organization's API quota; the Free plan allows 500 units an hour. LPM CLI keeps lookups rare:
+
+- One request covers up to 1,024 versions, and a command asks once, when it has resolved its packages. The members of a workspace install share their requests, so each version is asked about once.
+- Answers stay in a private cache under `~/.lpm/cache/socket-dev-verdicts/` for an hour, one file per token and API. A later install asks only about versions it has no answer for.
+- After Socket.dev refuses for quota, LPM CLI waits for its `Retry-After`, or 15 minutes, before it asks again.
+- The token's organization is remembered for a day, in `~/.lpm/cache/socket-dev-organizations/`.
+
+While LPM CLI resolves a new dependency tree, a version with a cached answer downloads at once. The others wait for the one request. Installs from `lpm.lock` with cached answers take no longer than with the firewall off.
+
+## Both firewalls
+
+LPM Firewall and the Socket.dev firewall can run together. The command stops if either blocks, and the install line names both:
+
+```
+› Installing 148 packages - 🔥 LPM Firewall + Socket.dev Firewall active
+```
+
+When both block, the command fails with LPM Firewall's [`npm_firewall_blocked`](/docs/reference/exit-codes). A tarball URL dependency is checked before resolution, so if Socket.dev blocks it, the command stops there, before LPM Firewall sees the rest of the dependency tree.
+
+## Turning it off
+
+Turning the firewall on never asks for approval. Turning it off where your approved security posture keeps it on does, like LPM Firewall:
+
+```bash
+lpm config set socket.firewall false
+LPM_SOCKET_FIREWALL=0 lpm install
+```
+
+Saving `false` asks for Touch ID, Windows Hello, or your password. `LPM_SOCKET_FIREWALL=0` asks for a temporary `socket-firewall-disable` unlock for the project in an interactive terminal; in CI or `--json` mode it needs one granted beforehand with [`lpm security unlock`](/docs/infra/security#temporary-unlocks). A managed [security policy](/docs/infra/security#managed-machine-policy) can hold it on with `[socket] firewall = true`. Logging out with `lpm logout --socket` doesn't change the setting; installs then warn that nothing is checked.
+
+## CI
+
+```bash
+export SOCKET_CLI_API_TOKEN=<organization token>
+LPM_SOCKET_FIREWALL=1 lpm ci
+```
+
+`LPM_SOCKET_FIREWALL` overrides the saved setting for one run. A fresh CI machine has no cached answers, so each run first asks Socket.dev for the token's organization, then spends one lookup per 1,024 versions.
+
+## `--json`
+
+Installs report `security.socket_firewall`:
+
+```json
+{
+  "enabled": true,
+  "token_set": true,
+  "api_override": null,
+  "checked_count": 148,
+  "cache_hit_count": 147,
+  "request_count": 1,
+  "warn_count": 1,
+  "block_count": 0,
+  "unchecked_count": 0,
+  "unchecked_reason": null,
+  "warned": [{ "name": "old", "version": "1.0.0", "alerts": ["criticalCVE"] }]
+}
+```
+
+`api_override` names the API asked instead of Socket.dev's when `LPM_SOCKET_API_URL` is set. `lpm download`, `lpm fetch`, and `lpm add` report `socket_firewall` in the same shape while the firewall is on and the command downloads a version it checks. A block fails with [`socket_firewall_blocked`](/docs/reference/exit-codes), and `error.packages` lists each version with its `alerts` and `report_url`.
+
+## See also
+
+- [Firewall for npm](/docs/guides/firewall) — LPM Firewall
+- [lpm login](/docs/infra/login#store-a-socketdev-token) — store a Socket.dev token
+- [lpm config](/docs/infra/config#socketdev-settings) — the Socket.dev settings
+- [Dependency skills](/docs/packages/dependency-skills#optional-socketdev-check) — the Socket.dev check of dependency skills
