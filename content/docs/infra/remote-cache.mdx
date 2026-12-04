@@ -160,7 +160,7 @@ For a walkthrough, see the [Vercel Remote Cache guide](/docs/guides/vercel-remot
 }
 ```
 
-`provider` is `lpm` by default: the LPM.dev Registry, or the server at `remoteCache.url`. `vercel` selects Vercel Remote Cache at `https://api.vercel.com/v8`. `LPM_REMOTE_CACHE_PROVIDER`, set to `lpm` or `vercel`, overrides it for one process. Any other value is an error: LPM CLI warns and runs tasks without the remote cache.
+`provider` is `lpm` by default: the LPM.dev Registry, or the server at `remoteCache.url`. `vercel` selects Vercel Remote Cache at `https://api.vercel.com/v8`, and `github` selects the [GitHub Actions cache](#github-actions-cache). `LPM_REMOTE_CACHE_PROVIDER`, set to `lpm`, `vercel`, or `github`, overrides it for one process. Any other value is an error: LPM CLI warns and runs tasks without the remote cache.
 
 `team` names the Vercel team by its slug or its ID. LPM CLI sends a value that starts with `team_` as the `teamId` parameter, and any other value as `slug`. `TURBO_TEAMID`, `VERCEL_ARTIFACTS_OWNER` and the team of a stored login always go as `teamId`. Omit `team` for a token that is scoped to one team.
 
@@ -305,6 +305,126 @@ A refused lookup turns off the remote cache for the rest of the run. A refused u
 | The team needs a payment method (HTTP 402). | `Vercel Remote Cache needs a payment method for this team; update it in the team's billing settings` |
 
 The warnings name the token that LPM CLI used: `TURBO_TOKEN`, `VERCEL_ARTIFACTS_TOKEN`, or the stored login. During a run, each warning ends with what LPM CLI skips, such as `; skipping the remote cache for this run`. `lpm cache status` reports the same reason in `remote.error`.
+
+## GitHub Actions cache
+
+In GitHub Actions, LPM CLI can keep task results in the [GitHub Actions cache](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) of the repository that the workflow runs in, the storage that `actions/cache` uses. It needs no account, token, or stored secret: the job's own credentials reach the cache.
+
+LPM CLI talks to the cache service that `actions/cache` calls. GitHub documents that action, not the service, and doesn't support calling the service directly. So LPM CLI treats anything unexpected as a cache miss or a skipped upload, and never fails a task because of the cache. The service has changed once already, in 2025. A later change could stop older LPM CLI releases from using it until they are updated.
+
+For a walkthrough, see the [GitHub Actions cache guide](/docs/guides/github-actions-cache).
+
+### Select the GitHub Actions cache
+
+```json title="lpm.json"
+{
+  "remoteCache": {
+    "enabled": true,
+    "provider": "github"
+  }
+}
+```
+
+`LPM_REMOTE_CACHE_PROVIDER=github` selects it for one process. The `github` provider doesn't use `remoteCache.url` or `remoteCache.team`, because the cache belongs to the repository. With either set, LPM CLI warns and runs tasks without the remote cache.
+
+The other `remoteCache` fields work as they do with the Registry: `readOnly`, `signature`, and the `env` upload policy. `maxArtifactMib` applies only to this provider. See [GitHub Actions cache limits](#github-actions-cache-limits).
+
+### Give LPM CLI the cache credentials
+
+The runner gives the cache service's address, `ACTIONS_RESULTS_URL`, and the job's token, `ACTIONS_RUNTIME_TOKEN`, only to JavaScript actions. A `run:` step doesn't see them. [`lpm-dev/setup-lpm`](https://github.com/lpm-dev/setup-lpm) with `remote-cache: github` exports both, and the job's `cache-mode`, to the steps that follow it. It also sets `LPM_REMOTE_CACHE=1` and `LPM_REMOTE_CACHE_PROVIDER=github` for them, so the project's `lpm.json` needs no `remoteCache` change:
+
+```yaml title=".github/workflows/build.yml"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lpm-dev/setup-lpm@v1
+        with:
+          remote-cache: github
+      - run: lpm install
+      - run: lpm run build
+```
+
+[`crazy-max/ghaction-github-runtime`](https://github.com/crazy-max/ghaction-github-runtime) exports them as well. With it, turn on the remote cache and select the provider in `lpm.json`, or with `LPM_REMOTE_CACHE=1` and `LPM_REMOTE_CACHE_PROVIDER=github`.
+
+Every step after the export can read the job's token, and so can write to this branch's cache. LPM CLI doesn't pass the token to the tasks it runs, but the workflow's other steps see it. To make LPM CLI refuse artifacts that anything else wrote, sign them. See [GitHub Actions cache integrity](#github-actions-cache-integrity).
+
+Without the credentials, LPM CLI warns once and runs the tasks without the remote cache:
+
+```
+remote cache provider is github but ACTIONS_RUNTIME_TOKEN and ACTIONS_RESULTS_URL aren't set; GitHub gives them only to JavaScript actions, so add lpm-dev/setup-lpm with `remote-cache: github`, or crazy-max/ghaction-github-runtime, before this step
+```
+
+LPM CLI sends the token only to the address in `ACTIONS_RESULTS_URL`, which must use HTTPS. Artifacts go to and come from storage through signed URLs, without the token.
+
+### What a job can read and write
+
+GitHub decides which entries a job can use, and the job's token says so:
+
+| Run | Reads | Writes |
+| --- | --- | --- |
+| A push to the default branch, or a scheduled or manual run on it | The default branch | The default branch |
+| A push to another branch | That branch and the default branch | That branch |
+| A pull request, including from a fork | The pull request, its base branch, and the default branch | The pull request. Later pushes to the same pull request read these entries. |
+| A merge queue run | Its base branch and the default branch | Nothing. LPM CLI skips uploads, because no later run can read them. |
+
+A branch never reads another branch's entries, and the default branch never reads a branch's or a pull request's. So results from the default branch warm the cache for every branch and pull request.
+
+GitHub gives some untrusted triggers, such as `pull_request_target`, read-only access. A workflow can also set [`cache-mode`](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) to `read`, `write-only`, or `none`. LPM CLI reads what the token allows, and the mode when setup-lpm exports `ACTIONS_CACHE_MODE`. It then skips the requests that GitHub would refuse: a read-only job restores but doesn't upload, a write-only job uploads but doesn't look up, and a job with neither runs without the remote cache.
+
+### GitHub Actions cache limits
+
+- **Storage.** GitHub keeps 10 GB of cache per repository at no charge, and an admin can raise the limit. LPM CLI's artifacts share that space with the repository's other caches, such as `actions/cache` entries. When the cache is full, GitHub removes the entries used least recently, and it removes any entry not used for 7 days.
+- **Requests.** Each repository can make 200 uploads and 1,500 downloads a minute, across all of its jobs. Every lookup counts as a download, even one that finds nothing. When GitHub answers with HTTP 429, LPM CLI pauses that kind of request until the minute resets, with one warning, and the tasks still run. See [Request limits](#request-limits).
+- **Artifact size.** LPM CLI uploads and restores artifacts up to 100 MiB, or up to `remoteCache.maxArtifactMib`, from 1 to 500. It doesn't upload a larger artifact, and treats a larger download as a miss. An artifact over 8 MiB goes up in 8 MiB parts, several at once, which is much faster on macOS runners. The [extraction limits](#usage-and-retention) for restores also apply.
+- **GitHub Enterprise Server** isn't supported. Its cache service uses an older protocol. LPM CLI warns `the github remote cache provider doesn't support GitHub Enterprise Server, whose cache service speaks an older protocol; skipping the remote cache` and runs tasks without it. GitHub Enterprise Cloud with data residency (`*.ghe.com`) is supported.
+
+### GitHub Actions cache integrity
+
+LPM CLI stores each artifact's content hash, and its signature when signing is on, with the artifact, and checks both before it restores anything. A job that creates an entry can still replace its bytes for an hour. A changed artifact then fails the check and is a miss.
+
+A signature makes LPM CLI refuse an artifact that a job without the key wrote. Set `LPM_REMOTE_CACHE_SIGNATURE_KEY` from a secret in every job that reads or writes the cache, and `remoteCache.signature: true` to require it. A job without the key then runs without the remote cache, as a pull request from a fork does, since it gets no secrets. See [Signed artifacts](#signed-artifacts).
+
+### Check the GitHub Actions cache setup
+
+```bash
+lpm cache status
+lpm cache status --json
+```
+
+LPM CLI reads the status from the job's token, without a request. `status` is `enabled` when the job can read the cache, `write-only` when it can only write, and `disabled` when it can do neither. `read_only` is `true` when the job can't write, or doesn't upload. The `remote` object of the JSON output looks like this:
+
+```json
+{
+  "enabled": true,
+  "provider": "github",
+  "url": "https://results-receiver.actions.githubusercontent.com",
+  "team": null,
+  "status": "enabled",
+  "read_only": false,
+  "usage_bytes": null,
+  "usage": null,
+  "limit_bytes": null,
+  "limit": null,
+  "error": null
+}
+```
+
+### When GitHub refuses a request
+
+LPM CLI shows each warning once, and the tasks still run.
+
+| Reason | Warning |
+| --- | --- |
+| The job can't write to the cache. | `GitHub Actions cache refused this job's uploads (cache write denied: token has no writable scopes); skipping remote cache uploads for this run` |
+| The job can't read the cache. | `GitHub Actions cache refused this job's lookups (cache read denied: token has no readable scopes); skipping remote cache lookups for this run` |
+| The repository reached a request limit. | `GitHub Actions cache: rate limit exceeded; skipping remote cache lookups and uploads for 30 seconds` |
+| The job's token expired. | `ACTIONS_RUNTIME_TOKEN has expired; skipping the remote cache for the rest of this run` |
+| The cache service rejected the token. | `the GitHub Actions cache rejected ACTIONS_RUNTIME_TOKEN; it may have expired; skipping the remote cache for the rest of this run` |
+| Cache storage can't be reached. | `GitHub Actions cache storage couldn't be reached (…); skipping remote cache uploads for the rest of this run` |
+
+An entry that already exists, or that another job is uploading, isn't an error: LPM CLI skips the upload, because the next lookup finds that entry. A self-hosted runner needs to reach `results-receiver.actions.githubusercontent.com` and `*.blob.core.windows.net`.
 
 ## Make cache hits predictable
 
