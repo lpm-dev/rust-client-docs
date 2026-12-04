@@ -8,6 +8,7 @@ In GitHub Actions, LPM CLI can keep the results of cached [`lpm run`](/docs/dev/
 ```yaml
 - uses: lpm-dev/setup-lpm@v1
   with:
+    registry: false
     remote-cache: github
 - run: lpm run build
 ```
@@ -42,16 +43,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: lpm-dev/setup-lpm@v1
         with:
+          registry: false
           remote-cache: github
       - run: lpm install
       - run: lpm run build
 ```
 
-The runner gives the cache's credentials only to JavaScript actions. `remote-cache: github` passes them on to the steps that follow, and turns on the remote cache with the GitHub Actions cache for them. To set it in the project instead, use `"enabled": true` and `"provider": "github"` under `remoteCache` in `lpm.json`. See [Give LPM CLI the cache credentials](/docs/infra/remote-cache#give-lpm-cli-the-cache-credentials).
+`registry: false` skips the LPM.dev registry setup; leave it out when the job installs from the Registry. The runner gives the cache's credentials only to JavaScript actions. `remote-cache: github` passes them on to the steps that follow, and turns on the remote cache with the GitHub Actions cache for them. To set it in the project instead, use `"enabled": true` and `"provider": "github"` under `remoteCache` in `lpm.json`. See [Give LPM CLI the cache credentials](/docs/infra/remote-cache#give-lpm-cli-the-cache-credentials).
 
 ## 3. Sign the artifacts
 
-Every step after setup-lpm can write to the branch's cache. To make LPM CLI restore only artifacts that your jobs signed, store a random key as a repository secret, pass it to every job that uses the cache, and require it in `lpm.json`:
+Every step after setup-lpm can read the job's token, and with it write any entry in the branch's cache, `actions/cache` entries included. In a job on the default branch that runs code you don't trust, leave `remote-cache` out or set `cache-mode: read`. To make LPM CLI restore only artifacts that your jobs signed, store a random key as a repository secret, pass it to every job that uses the cache, and require it in `lpm.json`:
 
 ```yaml
 - run: lpm run build
@@ -72,11 +74,12 @@ Pull requests from forks get no secrets, so they run without the remote cache. S
 ## What to expect
 
 - Runs on the default branch warm the cache for every branch and pull request. A branch doesn't read another branch's entries, and later pushes to a pull request read what its earlier runs stored. See [What a job can read and write](/docs/infra/remote-cache#what-a-job-can-read-and-write).
-- Merge queue runs don't upload, because no later run can read what they store.
+- Merge queue and tag runs don't upload, because no later run can read what they store.
 - LPM CLI follows the job's `cache-mode` and read-only tokens, and skips the requests GitHub would refuse.
-- Each repository can make 200 uploads and 1,500 lookups a minute, across all of its jobs. Past either, LPM CLI pauses that kind of request for the rest of the minute, with one warning, and the tasks still run. See [GitHub Actions cache limits](/docs/infra/remote-cache#github-actions-cache-limits).
+- Each repository can make 200 uploads and 1,500 lookups a minute, across all of its jobs. Past either, LPM CLI pauses uploads, and after a refused lookup also lookups, for the rest of the minute, with one warning, and the tasks still run. See [GitHub Actions cache limits](/docs/infra/remote-cache#github-actions-cache-limits).
 - LPM CLI's artifacts share the repository's 10 GB with its other caches, and GitHub removes entries unused for 7 days. Artifacts up to 100 MiB are stored, or up to `remoteCache.maxArtifactMib`.
 - GitHub doesn't support calling its cache service directly, which LPM CLI does. Anything unexpected is a cache miss or a skipped upload, never a failed task.
+- Local runs use the local cache alone, without a warning.
 - GitHub Enterprise Server isn't supported.
 
 ## See also
