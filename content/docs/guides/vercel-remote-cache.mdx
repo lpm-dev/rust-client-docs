@@ -72,6 +72,33 @@ The remote cache section shows `provider vercel` and the status of the team's ca
 | Vercel builds | Nothing. Vercel sets `VERCEL_ARTIFACTS_TOKEN` and `VERCEL_ARTIFACTS_OWNER`. See [Vercel builds](/docs/infra/remote-cache#vercel-builds). |
 | Jobs that should only read | `LPM_REMOTE_CACHE_READ_ONLY=1`. See [Read-only consumers](/docs/infra/remote-cache#read-only-consumers). |
 
+### GitHub Actions, with no stored secret
+
+Vercel's [`setup-turborepo-remote-cache-action`](https://github.com/vercel/setup-turborepo-remote-cache-action) trades the job's GitHub OIDC token for a short-lived token that reaches only the Remote Cache, and exports it as `TURBO_TOKEN` and `TURBO_TEAM`. LPM CLI reads both. Turborepo isn't installed.
+
+Set up Vercel once: in the team's **Settings → Build and Deployment → OIDC Policies for CLI Access**, add a **Turborepo CLI** policy for the repository.
+
+```yaml title=".github/workflows/build.yml"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      # Install Node.js and LPM CLI as in the CI/CD guide.
+      - name: Set up Vercel Remote Cache
+        if: github.event.pull_request.head.repo.fork != true
+        uses: vercel/setup-turborepo-remote-cache-action@v1.1.0
+        with:
+          team: acme
+      - run: lpm install
+      - run: lpm run build
+```
+
+Replace `acme` with the team's slug or ID. Pull requests from forks get no OIDC token, so the `if:` skips the action for them, and LPM CLI builds without the remote cache. See [GitHub Actions with OIDC](/docs/infra/remote-cache#github-actions-with-oidc).
+
 LPM CLI reads `TURBO_TOKEN` first, then `VERCEL_ARTIFACTS_TOKEN`, then the token that `lpm login --vercel` stored. See [Vercel credentials](/docs/infra/remote-cache#vercel-credentials) for the team that each one uses.
 
 ## What to expect
