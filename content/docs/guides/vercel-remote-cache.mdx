@@ -1,0 +1,118 @@
+---
+title: Vercel Remote Cache
+description: Share lpm run task results through Vercel Remote Cache, the cache Turborepo uses, from your machine, GitHub Actions, and Vercel builds.
+---
+
+LPM CLI can keep the results of cached [`lpm run`](/docs/dev/run) tasks in [Vercel Remote Cache](https://vercel.com/docs/monorepos/remote-caching), the cache that Turborepo uses. It doesn't need Turborepo. Under Vercel's terms, Remote Cache is free on all Vercel plans, subject to Vercel's fair use guidelines, and Vercel keeps an artifact for 7 days.
+
+```bash
+lpm login --vercel
+lpm config vercel
+lpm run build
+```
+
+The default remote cache is the LPM.dev Registry. This guide selects Vercel instead.
+
+## 1. Cache a task
+
+A task needs `cache: true` and the files it produces in `outputs`:
+
+```json title="lpm.json"
+{
+  "tasks": {
+    "build": {
+      "cache": true,
+      "cacheEnv": ["NODE_ENV"],
+      "outputs": ["dist/**"]
+    }
+  }
+}
+```
+
+See [Make cache hits predictable](/docs/infra/remote-cache#make-cache-hits-predictable) for `inputs`, `outputs`, and `cacheEnv`.
+
+## 2. Select Vercel
+
+In the project's directory, run `lpm config vercel` and choose **Use Vercel Remote Cache in this project**. Or edit `lpm.json`:
+
+```json title="lpm.json"
+{
+  "remoteCache": {
+    "enabled": true,
+    "provider": "vercel",
+    "team": "acme"
+  }
+}
+```
+
+`team` is your Vercel team's slug or ID. Omit it for a token scoped to one team. See [Select Vercel in `lpm.json`](/docs/infra/remote-cache#select-vercel-in-lpmjson) and [`lpm config vercel`](/docs/infra/config#vercel-remote-cache).
+
+## 3. Log in on your machine
+
+```bash
+lpm login --vercel
+```
+
+LPM CLI opens Vercel's token page and asks for an access token. Scope the token to the team. LPM CLI checks the token with Vercel, and stores it in the OS keychain when one is available, or else in the encrypted file fallback. See [Store a Vercel token](/docs/infra/login#store-a-vercel-token).
+
+Then check the setup:
+
+```bash
+lpm cache status
+```
+
+The remote cache section shows `provider vercel` and the status of the team's cache. See [Check the Vercel setup](/docs/infra/remote-cache#check-the-vercel-setup).
+
+## 4. Set up CI
+
+| Where tasks run | What to set |
+| --- | --- |
+| GitHub Actions | Vercel's OIDC action, with no stored secret. See [GitHub Actions with OIDC](/docs/infra/remote-cache#github-actions-with-oidc). |
+| Other CI | A team-scoped access token as the secret `TURBO_TOKEN`, and the team's slug as `TURBO_TEAM`. See [Access token](/docs/infra/remote-cache#access-token). |
+| Vercel builds | Nothing. Vercel sets `VERCEL_ARTIFACTS_TOKEN` and `VERCEL_ARTIFACTS_OWNER`. See [Vercel builds](/docs/infra/remote-cache#vercel-builds). |
+| Jobs that should only read | `LPM_REMOTE_CACHE_READ_ONLY=1`. See [Read-only consumers](/docs/infra/remote-cache#read-only-consumers). |
+
+### GitHub Actions, with no stored secret
+
+Vercel's [`setup-turborepo-remote-cache-action`](https://github.com/vercel/setup-turborepo-remote-cache-action) trades the job's GitHub OIDC token for a short-lived token that reaches only the Remote Cache, and exports it as `TURBO_TOKEN` and `TURBO_TEAM`. LPM CLI reads both. Turborepo isn't installed.
+
+Set up Vercel once: in the team's **Settings → Build and Deployment → OIDC Policies for CLI Access**, add a **Turborepo CLI** policy for the repository.
+
+```yaml title=".github/workflows/build.yml"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      # Install Node.js and LPM CLI as in the CI/CD guide.
+      - name: Set up Vercel Remote Cache
+        if: github.event.pull_request.head.repo.fork != true
+        uses: vercel/setup-turborepo-remote-cache-action@v1.1.0
+        with:
+          team: acme
+      - run: lpm install
+      - run: lpm run build
+```
+
+Replace `acme` with the team's slug or ID. Pull requests from forks get no OIDC token, so the `if:` skips the action for them, and LPM CLI builds without the remote cache. See [GitHub Actions with OIDC](/docs/infra/remote-cache#github-actions-with-oidc).
+
+LPM CLI reads `TURBO_TOKEN` first, then `VERCEL_ARTIFACTS_TOKEN`, then the token that `lpm login --vercel` stored. See [Vercel credentials](/docs/infra/remote-cache#vercel-credentials) for the team that each one uses.
+
+## What to expect
+
+- LPM CLI and Turborepo don't restore each other's results, but they can share a team's cache without overwriting each other's entries.
+- Vercel stores artifacts up to 100 MiB. See [Vercel limits and signing](/docs/infra/remote-cache#vercel-limits-and-signing).
+- With a read-only token, LPM CLI skips uploads for the run, with one warning. See [Uploads with a read-only token](/docs/infra/remote-cache#uploads-with-a-read-only-token).
+- When Vercel rejects the token, or the team's cache is off, paused, or over its limit, LPM CLI warns once and the tasks still run. See [When Vercel refuses a request](/docs/infra/remote-cache#when-vercel-refuses-a-request).
+- Without any Vercel token, LPM CLI warns once and runs the tasks without the remote cache.
+
+## See also
+
+- [Remote task cache](/docs/infra/remote-cache#vercel-remote-cache) — the full Vercel Remote Cache reference
+- [lpm login](/docs/infra/login#store-a-vercel-token) — store a Vercel token
+- [lpm config](/docs/infra/config#vercel-remote-cache) — turn Vercel Remote Cache on or off for a project
+- [Environment variables](/docs/reference/env-vars#remote-task-cache) — `TURBO_TOKEN`, `LPM_REMOTE_CACHE_PROVIDER`, and the other remote cache variables
+- [`lpm.json` remoteCache](/docs/reference/lpm-json#remotecache) — all configuration fields

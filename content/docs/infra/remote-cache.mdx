@@ -1,11 +1,11 @@
 ---
 title: Remote task cache
-description: "Reuse task outputs across developer machines and CI jobs with the LPM.dev Registry."
+description: "Reuse task outputs across developer machines and CI jobs with the LPM.dev Registry or Vercel Remote Cache."
 ---
 
 Remote caching shares completed task results across machines. Use it for repeatable builds whose inputs and output files are known.
 
-[`lpm run`](/docs/dev/run) restores matching outputs and replays the task's logs. The LPM.dev Registry stores the shared artifacts.
+[`lpm run`](/docs/dev/run) restores matching outputs and replays the task's logs. The LPM.dev Registry stores the shared artifacts, or [Vercel Remote Cache](#vercel-remote-cache) does when you select it.
 
 ## How it works
 
@@ -19,13 +19,13 @@ A successful task writes the local cache first. With remote uploads enabled, LPM
 
 A remote hit also populates the local cache, from the downloaded artifact. Failed tasks do not publish cache entries.
 
-LPM CLI keeps its connections to the remote cache open for the whole run, so tasks after the first don't repeat the connection and TLS setup.
+LPM CLI keeps its connections to the remote cache open for the whole run, so tasks after the first don't repeat the connection and TLS setup. Its remote cache requests identify themselves with the `User-Agent` `lpm-rs/<version>`, where `<version>` is the LPM CLI version.
 
 Remote caching reuses task results. Package downloads and offline dependency installs use the separate [package store](/docs/infra/store).
 
 ## Quickstart
 
-This example assumes a `build` script in `package.json` that writes to `dist/`. Hosted storage requires a Pro personal account or an eligible Organization account.
+This example assumes a `build` script in `package.json` that writes to `dist/`. Hosted storage requires a Pro personal account or an eligible Organization account. To store results in Vercel Remote Cache instead, see [Vercel Remote Cache](#vercel-remote-cache).
 
 ### 1. Enable caching in `lpm.json`
 
@@ -139,6 +139,172 @@ Use a `cache:read` token and disable uploads for jobs that only consume shared r
 A cache miss still runs the task and stores its result locally. The read-only setting skips remote uploads.
 
 For a persistent setting, use `remoteCache.readOnly: true`. `LPM_REMOTE_CACHE_READ_ONLY=0` does not override that setting.
+
+## Vercel Remote Cache
+
+LPM CLI can keep task results in [Vercel Remote Cache](https://vercel.com/docs/monorepos/remote-caching), the cache that Turborepo uses, instead of the LPM.dev Registry. It doesn't need Turborepo. Under Vercel's terms, Remote Cache is free on all Vercel plans, subject to Vercel's fair use guidelines, and Vercel keeps an artifact for 7 days. Vercel's [Remote Caching documentation](https://vercel.com/docs/monorepos/remote-caching) has the current terms.
+
+LPM CLI uses its own cache keys and artifacts, so LPM CLI and Turborepo don't restore each other's results. They can share a team's cache without overwriting each other's entries.
+
+For a walkthrough, see the [Vercel Remote Cache guide](/docs/guides/vercel-remote-cache).
+
+### Select Vercel in `lpm.json`
+
+```json title="lpm.json"
+{
+  "remoteCache": {
+    "enabled": true,
+    "provider": "vercel",
+    "team": "acme"
+  }
+}
+```
+
+`provider` is `lpm` by default: the LPM.dev Registry, or the server at `remoteCache.url`. `vercel` selects Vercel Remote Cache at `https://api.vercel.com/v8`. `LPM_REMOTE_CACHE_PROVIDER`, set to `lpm` or `vercel`, overrides it for one process. Any other value is an error: LPM CLI warns and runs tasks without the remote cache.
+
+`team` names the Vercel team by its slug or its ID. LPM CLI sends a value that starts with `team_` as the `teamId` parameter, and any other value as `slug`. `TURBO_TEAMID`, `VERCEL_ARTIFACTS_OWNER` and the team of a stored login always go as `teamId`. Omit `team` for a token that is scoped to one team.
+
+The `vercel` provider doesn't use `remoteCache.url`. With both set, LPM CLI warns `remoteCache.url doesn't apply to the vercel provider; remove it, or set remoteCache.provider to "lpm" to use another cache server` and runs tasks without the remote cache.
+
+The other `remoteCache` fields work as they do with the Registry: `readOnly`, `signature`, and the `env` upload policy.
+
+In an interactive terminal, [`lpm config vercel`](/docs/infra/config#vercel-remote-cache) makes this change for the project in the current directory, and can log in to Vercel.
+
+### Vercel credentials
+
+With the `vercel` provider, LPM CLI uses the first token that it finds:
+
+| Order | Token | Team, unless `LPM_REMOTE_CACHE_TEAM` is set |
+| --- | --- | --- |
+| 1 | `TURBO_TOKEN` | `TURBO_TEAMID`, else `TURBO_TEAM`, else `remoteCache.team` |
+| 2 | `VERCEL_ARTIFACTS_TOKEN` | `VERCEL_ARTIFACTS_OWNER`, else `remoteCache.team` |
+| 3 | The login that [`lpm login --vercel`](/docs/infra/login#store-a-vercel-token) stored | `remoteCache.team`, else the team that the token is scoped to |
+
+`LPM_REMOTE_CACHE_TEAM` names the team over all of these.
+
+LPM CLI reads these variables only for the `vercel` provider, so `TURBO_TOKEN` never authenticates the `lpm` provider's cache. It never sends `LPM_REMOTE_CACHE_TOKEN` or your LPM.dev Registry credentials to Vercel. The `vercel` provider ignores `LPM_REMOTE_CACHE_URL`, and LPM CLI doesn't read `TURBO_API`.
+
+Without a token, LPM CLI warns once and runs tasks without the remote cache:
+
+```
+remote cache provider is vercel but no Vercel token is set; run `lpm login --vercel`, or set TURBO_TOKEN and TURBO_TEAM
+```
+
+Like other inherited `*_TOKEN` variables, `TURBO_TOKEN` and `VERCEL_ARTIFACTS_TOKEN` are removed from the environment of the commands that `lpm run` starts, so they don't block uploads.
+
+`LPM_VERCEL_API_URL` points the provider at another Vercel-compatible API, such as a test server. It must use HTTPS, or HTTP to a loopback address, without credentials, a query, or a fragment. Only a token from the environment goes there, and `lpm login --vercel` refuses to run while it is set. LPM CLI sends a stored login only to Vercel, so with the override set, the stored login fails with `LPM_VERCEL_API_URL points away from Vercel's API, and LPM sends the Vercel login it stores only to Vercel; set TURBO_TOKEN for that endpoint`.
+
+### Vercel in CI
+
+#### GitHub Actions with OIDC
+
+Vercel's [`setup-turborepo-remote-cache-action`](https://github.com/vercel/setup-turborepo-remote-cache-action) exchanges the job's GitHub OIDC token for a short-lived Vercel token, so the repository stores no secret. The action exports `TURBO_TOKEN` and `TURBO_TEAM` for later steps, and LPM CLI reads them.
+
+Set up Vercel once: in the team's **Settings → Build and Deployment → OIDC Policies for CLI Access**, add a **Turborepo CLI** policy for the repository. See Vercel's [Remote Caching from external CI/CD](https://vercel.com/docs/monorepos/remote-caching/external-ci-cd).
+
+Then run the action before the steps that use the cache:
+
+```yaml title="GitHub Actions job"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      # Install Node.js and LPM CLI as in the CI/CD guide.
+      - name: Set up Vercel Remote Cache
+        if: github.event.pull_request.head.repo.fork != true
+        uses: vercel/setup-turborepo-remote-cache-action@v1.1.0
+        with:
+          team: acme
+      - run: lpm install
+      - run: lpm run build
+```
+
+Replace `acme` with the team's slug or ID. See the [CI/CD guide](/docs/guides/ci-cd-setup#github-actions) for the install steps.
+
+Pull requests from forks get no OIDC token, and the action fails without one. The `if:` condition skips the action for them. Without its token, LPM CLI warns once and builds without the remote cache.
+
+#### Access token
+
+If OIDC isn't available, create an access token at [vercel.com/account/settings/tokens](https://vercel.com/account/settings/tokens), scoped to the team. Store it as the CI secret `TURBO_TOKEN`, and set `TURBO_TEAM` to the team's slug:
+
+```yaml title="GitHub Actions build step"
+- name: Build with Vercel Remote Cache
+  run: lpm run build
+  env:
+    TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+    TURBO_TEAM: acme
+```
+
+#### Vercel builds
+
+Vercel sets `VERCEL_ARTIFACTS_TOKEN` and `VERCEL_ARTIFACTS_OWNER` in its builds, so a build on Vercel needs only the `lpm.json` setting. Vercel's [cache policies](https://vercel.com/docs/monorepos/remote-caching#how-cache-policies-isolate-artifacts) decide which artifacts each build can read and upload.
+
+#### Read-only jobs
+
+`LPM_REMOTE_CACHE_READ_ONLY=1` or `remoteCache.readOnly: true` skips uploads, as with the Registry. See [Read-only consumers](#read-only-consumers).
+
+### Uploads with a read-only token
+
+Vercel accepts an upload from a token that can't write, and then drops it. So before a run's first upload, LPM CLI reads the cache status once. With a read-only token, it skips uploads for the run, with one warning:
+
+```
+TURBO_TOKEN can read Vercel Remote Cache but not write to it; skipping remote cache uploads for this run
+```
+
+If the status says that the cache isn't `enabled`, LPM CLI also skips uploads for the run, for example with `Vercel Remote Cache is disabled; skipping remote cache uploads for this run`. If it can't read the status, it uploads as usual.
+
+### Vercel limits and signing
+
+- Vercel stores artifacts up to 100 MiB (104,857,600 bytes). LPM CLI doesn't upload a larger artifact, and treats a larger download as a miss. The [extraction limits](#usage-and-retention) for restores also apply.
+- Signing is optional. `remoteCache.signature` and `LPM_REMOTE_CACHE_SIGNATURE_KEY` work as with the Registry. See [Signed artifacts](#signed-artifacts). Every download still needs a matching content hash.
+- Vercel sets the request and usage limits. When Vercel answers a request with HTTP 429, LPM CLI pauses that kind of request, as described in [Request limits](#request-limits).
+- [`lpm cache status`](/docs/packages/cache#status) reports no usage or limit for Vercel Remote Cache.
+
+### Check the Vercel setup
+
+```bash
+lpm cache status
+lpm cache status --json
+```
+
+The human output has a `provider` line, and shows a read-only token as `enabled (read-only)`. The `remote` object of the JSON output names the provider, and `read_only` is `true` for a read-only token:
+
+```json
+{
+  "enabled": true,
+  "provider": "vercel",
+  "url": "https://api.vercel.com/v8",
+  "team": "acme",
+  "status": "enabled",
+  "read_only": false,
+  "usage_bytes": null,
+  "usage": null,
+  "limit_bytes": null,
+  "limit": null,
+  "error": null
+}
+```
+
+### When Vercel refuses a request
+
+A refused lookup turns off the remote cache for the rest of the run. A refused upload turns off uploads, or the whole remote cache when Vercel rejects the token or asks for payment. LPM CLI shows each warning once, and the tasks still run.
+
+| Reason | Warning |
+| --- | --- |
+| The token isn't valid or has expired. | `Vercel rejected TURBO_TOKEN; check that it is valid and hasn't expired` |
+| The stored login isn't valid or has expired. | ``Vercel rejected your `lpm login --vercel` login; run `lpm login --vercel` again`` |
+| The token can't reach the named team. | `Vercel refused TURBO_TOKEN access to team acme's remote cache; check the team and the token's scope` |
+| No team is named, and the token needs one. | `Vercel refused TURBO_TOKEN access to the remote cache; set remoteCache.team to the team the token belongs to` |
+| The team turned Remote Cache off. | `Vercel Remote Cache is disabled for this team; turn it on in the team's settings` |
+| The team reached its spend cap. | `Vercel Remote Cache is paused because the team reached its spend cap` |
+| The team reached its usage limit. | `Vercel Remote Cache reached the team's usage limit` |
+| The team needs a payment method (HTTP 402). | `Vercel Remote Cache needs a payment method for this team; update it in the team's billing settings` |
+
+The warnings name the token that LPM CLI used: `TURBO_TOKEN`, `VERCEL_ARTIFACTS_TOKEN`, or the stored login. During a run, each warning ends with what LPM CLI skips, such as `; skipping the remote cache for this run`. `lpm cache status` reports the same reason in `remote.error`.
 
 ## Make cache hits predictable
 
@@ -340,7 +506,7 @@ The LPM.dev Registry limits the remote cache requests of each Pro account, and o
 - Uploads also count against the upload limits, and cache hits count against the cache-hit limits. A cache hit is a download, or an existence check, that finds the artifact. An upload that the Registry refuses before it receives the upload does not count as an upload. An upload of content that the cache already holds does not count either. The Registry knows such content from the checksum that LPM CLI sends. The Registry then makes sure that storage still holds the content, and this counts as a cache hit. If storage lost the content, the Registry stores it again. When the account has no cache hits left, the Registry stores such an upload, and counts it, as any other upload.
 - The daily limits of an organization increase with each seat. Its per-minute limits increase with up to ten seats. Its uploads per minute increase with up to five seats, to 1,500 uploads a minute.
 - Across the Registry, an account can have 4 uploads in progress for each seat, at least 8 and at most 16. On each Registry server, it can have 8 uploads and downloads together for each seat, at least 32 and at most 64. When a Registry server is half full, it shares its places equally among the accounts that use it. It also keeps a few places for accounts that use few. When every place is taken, the server answers that it is busy until a place becomes free.
-- The Registry stops an upload, or a download through the Registry, that takes longer than 10 seconds plus one second for each 128 KiB. It also stops one that takes longer than 2 minutes. LPM CLI gives each remote cache request 30 seconds in any case. After an interrupted download, the task runs as on a miss, and the hit and its bytes still count.
+- The Registry stops an upload, or a download through the Registry, that takes longer than 10 seconds plus one second for each 128 KiB. It also stops one that takes longer than 2 minutes. LPM CLI sets no overall time limit of its own: it gives up on a transfer only after no bytes move for 30 seconds. See [The cache service is unavailable](#the-cache-service-is-unavailable). After an interrupted download, the task runs as on a miss, and the hit and its bytes still count.
 - If an upload stops before it is complete, for example because its connection drops, the upload holds its artifact for 5 minutes or less.
 - An account whose plan has no remote cache gets 30 requests a minute and 1,000 a day. The Registry counts these separately from its requests before its plan changed. An organization whose billing lapsed gets HTTP 402 for each request except status checks, which report `paused`. While the Registry finds out again whether the lapse continues, other requests get a short HTTP 429 with `Retry-After: 1`.
 - When the Registry refuses a request, its answer gives the reason. For example, an upload with a read-only token, or a request for the cache of another account, gets HTTP 403. A request that is not valid gets HTTP 400. A refused request counts against its own limits, not the request limits above, for any number of seats. For its token, these limits are 30 a minute and 1,000 a day. For the account of the token, they are 120 a minute and 5,000 a day. When one of these limits is spent, the Registry still answers each request as before. A token reaches only the cache of its own account. If `slug` or `teamId` names any other account, the request gets HTTP 403, also if that account does not exist. If only one of `slug` and `teamId` names the account of the token, the request gets HTTP 400.
@@ -491,6 +657,8 @@ Make sure that the token has `cache:read`, `cache:write`, or `admin` permission.
 
 For an organization, use a token scoped to the selected organization. Inspect the account's plan and billing state with [`lpm cache status`](/docs/packages/cache#status).
 
+With Vercel Remote Cache, see [When Vercel refuses a request](#when-vercel-refuses-a-request).
+
 ### Signatures fail
 
 Make sure that producers and consumers use the same signing key. Unsigned artifacts cannot satisfy a signed read.
@@ -507,12 +675,14 @@ LPM CLI rejects the archive before it replaces or removes project outputs. The t
 
 Remote timeouts, missing artifacts, and rejected downloads do not stop local task execution. Upload failures do not turn a successful task into a failure.
 
-LPM CLI waits up to 10 seconds to connect to the cache. A request that cannot connect or times out stops that kind of remote request for the rest of the run, so an unreachable cache costs one timeout, not one per task:
+LPM CLI waits up to 10 seconds to connect to the cache, and up to 30 seconds for an answer to each request. A transfer has no overall time limit, so a large artifact on a slow connection still finishes. LPM CLI gives up on an upload or a download only after no bytes move for 30 seconds. After an upload hands its last bytes to the operating system, LPM CLI also allows the time that up to 4 MiB of it takes to leave at 1 Mbit/s, at most 32 seconds more, before it stops waiting for the answer.
 
-- A lookup that cannot reach the cache turns off the remote cache for the run.
-- A download from the download host that cannot connect or times out turns off remote lookups for the run. Uploads continue.
-- An upload that cannot reach the cache turns off uploads for the run.
-- A token that the cache still rejects with HTTP 401 after a refresh turns off the remote cache for the run.
+A request that cannot connect, gets no answer, or stalls stops that kind of remote request for the rest of the run, so an unreachable cache costs one wait, not one per task:
+
+- A lookup that cannot reach the cache, or gets no answer, turns off the remote cache for the run.
+- A download from the download host that cannot connect or gets no answer turns off remote lookups for the run. Uploads continue. A download that stops arriving is a miss for its task only.
+- An upload that cannot reach the cache, or stops moving, turns off uploads for the run.
+- A token that the cache still rejects with HTTP 401 after a refresh turns off the remote cache for the run. For Vercel's refusals, see [When Vercel refuses a request](#when-vercel-refuses-a-request).
 
 LPM CLI shows each distinct remote cache warning once a run.
 
@@ -524,5 +694,6 @@ The JSON output from [`lpm cache status`](/docs/packages/cache#status) includes 
 - [`lpm run`](/docs/dev/run) — run cached tasks and bypass caching
 - [`lpm cache`](/docs/packages/cache) — inspect cache status and manage local storage
 - [CI/CD setup](/docs/guides/ci-cd-setup) — install and authenticate LPM CLI in CI
+- [Vercel Remote Cache guide](/docs/guides/vercel-remote-cache) — set up Vercel Remote Cache step by step
 - [`lpm.json` remoteCache](/docs/reference/lpm-json#remotecache) — all configuration fields
 - [Remote-cache environment variables](/docs/reference/env-vars#remote-task-cache) — process overrides
