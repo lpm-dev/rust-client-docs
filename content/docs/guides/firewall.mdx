@@ -38,6 +38,8 @@ Use [lpm config](/docs/infra/config#monitor-public-npm-packages-with-lpm-firewal
 lpm config firewall
 ```
 
+The editor lists every policy group. The [policy-block categories and malware types](#policy-block-categories-and-malware-types) fold under their parent rows, **Policy blocks** and **AI-confirmed malware**. Press Tab to open or close a group.
+
 ## Save policy configuration
 
 Firewall configuration belongs in the global configuration, rather than `lpm.json`:
@@ -78,6 +80,56 @@ An approved machine posture can require a stronger mode. A weaker environment or
 
 Policy groups accept `allow`, `warn`, or `block`. The interactive editor normally offers `warn` or `allow` for suspicious signals.
 
+### Policy-block categories and malware types
+
+LPM Firewall sorts the versions that `lpm_ai_confirmed_malware` decides into categories. Set an action for a category to handle it apart from the rest:
+
+```bash
+lpm config set firewall.npm.policies.lpm_policy_unreviewed_code warn
+lpm config set firewall.npm.policies.lpm_ai_malware_typosquat block
+lpm config delete firewall.npm.policies.lpm_ai_malware_typosquat
+```
+
+The last command removes the setting, so the category follows its parent again. It also removes the category from your approved profile, with the approval that `lpm config set` asks for when the parent's action is looser.
+
+A **policy block** is a block that a review rule requires, although the AI review found no malware intent. `lpm_policy_blocks` decides every policy-block category that you don't set:
+
+| Key | Follows | Label |
+| --- | --- | --- |
+| `lpm_policy_blocks` | `lpm_ai_confirmed_malware` | Policy blocks |
+| `lpm_policy_credential_to_publisher` | `lpm_policy_blocks` | Policy · Credential sent to publisher |
+| `lpm_policy_unreviewed_code` | `lpm_policy_blocks` | Policy · Unreviewed code |
+| `lpm_policy_acts_for_publisher` | `lpm_policy_blocks` | Policy · Acts for publisher |
+| `lpm_policy_sends_user_data` | `lpm_policy_blocks` | Policy · Sends user data |
+| `lpm_policy_review_rule` | `lpm_policy_blocks` | Policy · Review rule |
+
+Each type of malware that the AI review confirmed has a key of its own:
+
+| Key | Follows | Label |
+| --- | --- | --- |
+| `lpm_ai_malware_remote_code_execution` | `lpm_ai_confirmed_malware` | Remote code execution |
+| `lpm_ai_malware_remote_payload_execution` | `lpm_ai_confirmed_malware` | Remote payload execution |
+| `lpm_ai_malware_credential_exfiltration` | `lpm_ai_confirmed_malware` | Credential exfiltration |
+| `lpm_ai_malware_data_exfiltration` | `lpm_ai_confirmed_malware` | Data exfiltration |
+| `lpm_ai_malware_install_hook_abuse` | `lpm_ai_confirmed_malware` | Install hook abuse |
+| `lpm_ai_malware_protestware` | `lpm_ai_confirmed_malware` | Protestware |
+| `lpm_ai_malware_crypto_miner` | `lpm_ai_confirmed_malware` | Crypto miner |
+| `lpm_ai_malware_typosquat` | `lpm_ai_confirmed_malware` | Typosquat |
+| `lpm_ai_malware_persistence` | `lpm_ai_confirmed_malware` | Persistence |
+| `lpm_ai_malware_destructive_action` | `lpm_ai_confirmed_malware` | Destructive action |
+| `lpm_ai_malware_dependency_confusion` | `lpm_ai_confirmed_malware` | Dependency confusion |
+| `lpm_ai_malware_other` | `lpm_ai_confirmed_malware` | Other malware |
+
+The editor uses these labels. Except for `lpm_policy_blocks` and `lpm_ai_malware_other`, they are the ones firewall.lpm.dev uses. `lpm_ai_malware_other` covers confirmed malware that fits no narrower type. firewall.lpm.dev lists that as Malware, or as Staged payload carrier for an encoded payload that a later stage runs.
+
+These keys have no action of their own until you set one. An unset key uses the action of the key it follows. A profile that sets none of them therefore handles every policy block and every malware type with `lpm_ai_confirmed_malware`, as earlier versions of LPM CLI did. LPM CLI sends a category to LPM Firewall only when you set it.
+
+In the editor, an unset category shows `Same as <parent> (<action>)`. In `lpm config list`, its source reads `inherited from <key> (<source>)`, for example `inherited from lpm_ai_confirmed_malware (~/.lpm/config.toml)`.
+
+The same approval rules apply to categories as to policy groups, by the action that each category ends up with. Setting `lpm_ai_confirmed_malware = "allow"` loosens every category that follows it, so the approval request lists `lpm_ai_confirmed_malware` once. A category that you set looser than the approved action is listed by its own name. The approved profile stores a category only while it is set. If a `[firewall.npm.policies]` table names a parent but not a category, the category keeps the action that the approved profile sets for it, or follows that parent when the approved profile doesn't set it.
+
+A policy block is not malware. A block error says `is a policy block (Policy · Unreviewed code), not malware` for one. A [bypass rule](/docs/infra/firewall-bypass#what-a-rule-can-lift) lifts it as it lifts malware: only for an exact version added with `--allow-malware`.
+
 The approved profile is part of the signed machine posture, like the firewall mode. `lpm config firewall` asks for Touch ID, Windows Hello, or your password before it saves a profile that stops or reports less than the approved one. An edit to `~/.lpm/config.toml` that does the same fails with `security_approval_required` until you approve it with `lpm config firewall`. Stricter actions need no approval. Where the approved firewall mode is `off` and no managed security policy sets the mode, as on a fresh CI runner, any profile is stricter, so none of this applies. Where a managed security policy sets a profile, that profile binds whenever the firewall runs, and only the policy's administrator can loosen it.
 
 An approved looser action applies only while `~/.lpm/config.toml` asks for it. Without a `[firewall.npm.policies]` table, installs use the default profile, raised to any stricter action the approved profile holds; a table asks only for the groups it names, and naming `lpm_ai_suspicious` without `lpm_ai_telemetry` asks for that action for telemetry too, though never below the telemetry action you approved while the firewall mode a managed security policy sets, or else your approved one, isn't `off`, or below a managed telemetry action whenever the firewall runs. A profile from the managed security policy applies as written.
@@ -86,7 +138,7 @@ A [managed security policy](/docs/infra/security#managed-machine-policy) can set
 
 Telemetry warnings used to be part of `lpm_ai_suspicious`. If a `[firewall.npm.policies]` table sets `lpm_ai_suspicious` without `lpm_ai_telemetry`, telemetry uses the `lpm_ai_suspicious` action, though never below the telemetry action you approved while the firewall mode a managed security policy sets, or else your approved one, isn't `off`, or below a managed telemetry action whenever the firewall runs. `lpm config list` shows that source as `inherited from lpm_ai_suspicious`, or, where something holds telemetry stricter, as what does: the approved posture, the managed security policy, or the built-in default (`default` in the terminal table). To block telemetry without blocking other suspicious signals, set `lpm_ai_telemetry = "block"`.
 
-Telemetry that sends credentials, file contents, prompts, code, or other environment variable values without consent is not a telemetry warning. Neither is telemetry sent to an unrelated collector. LPM Firewall reports both as malware under `lpm_ai_confirmed_malware`.
+Telemetry that sends credentials, file contents, prompts, code, or other environment variable values without consent is not a telemetry warning. Neither is telemetry sent to an unrelated collector. LPM Firewall reports both as malware, in an [`lpm_ai_malware_*` type](#policy-block-categories-and-malware-types) that follows `lpm_ai_confirmed_malware` unless you set it.
 
 LPM Firewall evaluates the supplied profile and returns the effective action. An unknown verdict does not prove that a package is safe.
 
