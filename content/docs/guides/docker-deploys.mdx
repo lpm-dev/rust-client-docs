@@ -64,6 +64,8 @@ The lockfile-only fetch layer can survive ordinary source changes. The source en
 
 The build starts without local install state. Projects with overrides or patches still install offline, because `lpm.lock` records them. If the overrides in `package.json` differ from the recorded ones, the offline install fails. Run `lpm install` locally and commit the lockfile.
 
+A lockfile that LPM CLI 0.90.0 wrote can lack the `libc` restriction of Linux native packages. Later releases recover it. In this recipe, `lpm fetch` asks the registry and saves the answers in the image's LPM cache, where the offline install finds them and links only the build for the image's libc. Fetch still stores the builds for both libcs, so the offline install also succeeds without the answers, but then links both. To skip the check, run `lpm install` once outside the image and commit the schema 14 `lpm.lock` that it writes. Releases up to 0.90.0 cannot read schema 14, so pin a later release in the image first. Commit the file also when `.npmrc` sets certificate options such as `cafile`, because LPM CLI then saves no answers for the offline install. See [Schema 13 lockfiles](/docs/reference/lockfile-format#schema-13-lockfiles).
+
 Secret mounts are optional for public dependencies. For a protected build:
 
 ```bash
@@ -128,6 +130,8 @@ CMD ["node", "dist/server.js"]
 
 Replace `api`, the build command, and the entrypoint with your application values. The member's `files` field must include the built output.
 
+`lpm ci` and `lpm deploy` run online, so they also recover the `libc` restrictions that a lockfile from LPM CLI 0.90.0 can lack.
+
 The output directory must sit outside the workspace. The filter must select exactly one member.
 
 Deployment includes local workspace dependencies, `node_modules`, a deployment-local store, and a lockfile. Internal `node_modules` links remain usable after the directory moves on Unix. Some command wrappers in `node_modules/.bin` name the deploy directory by its absolute path, so the example deploys to `/app`, where the runtime image runs it; a package command run through `node_modules/.bin`, such as an `npm run` script, needs the output at the path it was deployed to.
@@ -153,6 +157,7 @@ Deployment also runs [publication's secret scan](/docs/packages/publish#package-
 | Failure | Recovery |
 | --- | --- |
 | Offline package is absent | Fetch online for the target platform and retain the resulting store. |
+| Offline install warns `No cached libc restriction` | Run `lpm fetch` online in an earlier step of the same image, or commit a schema 14 `lpm.lock`. |
 | Root lifecycle script cannot find a file | Copy the required project files before installation. |
 | Runtime dependency link is broken | Keep the referenced store or use a self-contained deployment directory. |
 | Native dependency cannot load | Match the build and runtime platform and Node ABI. |
