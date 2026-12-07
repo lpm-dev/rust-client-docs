@@ -59,7 +59,7 @@ lpm setup ci vercel                         # print a vercel.json for Vercel bui
 
 The GitHub Actions, GitLab, and Vercel targets prepare OIDC workflows for [`lpm env pull`](/docs/dev/env#oidc-policies-ci).
 
-These workflows use the `vault` field in `lpm.json`. The generated GitHub Actions and GitLab deploy step runs [`lpm run deploy`](/docs/dev/run), and the Vercel build command runs `lpm run build`. This example defines the deploy script in `lpm.json`.
+These workflows use the `vault` field in `lpm.json`. The generated GitHub Actions and GitLab deploy step runs [`lpm run deploy`](/docs/dev/run), and the Vercel build command runs `npm run build`. This example defines the deploy script in `lpm.json`.
 
 ```json title="lpm.json"
 {
@@ -143,7 +143,7 @@ lpm setup ci npmrc --oidc
 
 GitHub Actions needs `permissions: id-token: write`. GitLab.com CI needs `LPM_OIDC_TOKEN` with the `https://lpm.dev` audience. Their jobs get a read token for the LPM.dev account connected to the user who started the job. See [LPM.dev Registry packages](/docs/infra/authentication#lpmdev-registry-packages).
 
-A Vercel build needs LPM CLI 0.91.0 or later and a read policy on lpm.dev. Set `LPM_OIDC_READ_POLICY_ID` to the ID that lpm.dev shows for the policy under **Settings → Tokens**. Without it, the command stops before it sends anything and says to set it. LPM CLI has Vercel re-issue the build's token for the audience `https://lpm.dev`, and sends the new token only to `https://lpm.dev` itself. See [Vercel builds](/docs/infra/authentication#vercel-builds).
+A Vercel build needs LPM CLI 0.91.0 or later and a read policy on lpm.dev. Set `LPM_OIDC_READ_POLICY_ID` to the ID that lpm.dev shows for the policy under **Settings → Tokens**. Without it, the command stops before it sends anything and says to set it. LPM CLI has Vercel re-issue the build's token for the audience `https://lpm.dev`, and sends the new token only to `https://lpm.dev` itself. With `--registry` or `LPM_REGISTRY_URL` set to any other registry, the command stops before it asks Vercel. See [Vercel builds](/docs/infra/authentication#vercel-builds).
 
 When LPM.dev Registry refuses the exchange, the error includes its code and message, such as `OIDC_READ_POLICY_DISABLED`, and `.npmrc` stays unchanged.
 
@@ -334,16 +334,17 @@ The command prints three items:
 ```json title="vercel.json"
 {
   "installCommand": "npm install -g @lpm-registry/cli && \"$(npm prefix -g)/bin/lpm\" install",
-  "buildCommand": "\"$(npm prefix -g)/bin/lpm\" env pull --oidc --env=\"${VERCEL_TARGET_ENV:?expose system environment variables to builds, or pass --env}\" --output=.env.local && \"$(npm prefix -g)/bin/lpm\" run build"
+  "buildCommand": "\"$(npm prefix -g)/bin/lpm\" env pull --oidc --env=\"${VERCEL_TARGET_ENV:?expose system environment variables to builds, or pass --env}\" --output=.env.local && npm run build"
 }
 ```
 
 The command prints output only. It does not create or change `vercel.json`. Merge the two commands into the project's `vercel.json`, or set them in the project's build settings on Vercel.
 
 - `installCommand` installs the latest LPM CLI with npm, then runs [`lpm install`](/docs/packages/install). Vercel sets `CI`, so the install uses `lpm.lock` in frozen mode when the project has one.
-- Both commands run `"$(npm prefix -g)/bin/lpm"`, the LPM CLI that the install command just installed. Vercel puts the project's `node_modules/.bin` first on `PATH`, where an older `lpm` can be.
-- `buildCommand` pulls the env named after the build's deployment environment: `VERCEL_TARGET_ENV` is `production`, `preview`, or a custom environment's name. Vercel sets it when the project exposes system environment variables to builds. Without it, the build stops instead of pulling the default env.
-- `--output=.env.local` writes the values to a file that frameworks such as Next.js read during the build. Then the command runs `lpm run build`.
+- Both commands run `"$(npm prefix -g)/bin/lpm"`, the LPM CLI that the install command just installed. Vercel restores the project's `node_modules` from its build cache and puts `node_modules/.bin` first on `PATH`, where an older `lpm` can be.
+- `installCommand` exchanges the build's OIDC token only when a private `@lpm.dev` package needs it. See [Vercel builds](/docs/infra/authentication#vercel-builds) in Authentication.
+- `buildCommand` pulls the env named after the build's deployment environment: `VERCEL_TARGET_ENV` is `production`, `preview`, or a custom environment's name. Vercel sets it when the project exposes system environment variables to builds. When it is unset or empty, the shell stops the build with `expose system environment variables to builds, or pass --env`, instead of pulling the default env.
+- `--output=.env.local` writes the values to a file that frameworks such as Next.js read during the build. Then the command runs the project's `build` script with `npm run build`.
 
 The printed authorization command uses placeholders:
 
@@ -357,7 +358,7 @@ Preview builds pull the env named `preview`, and each custom environment's build
 
 With `--env <NAME>`, the build command pulls that env in every deployment environment, and the authorization command names it. A preview build would then need a policy that lets preview builds read it. Leave out `--env` so that each environment pulls the env named after it, unless that env holds nothing more than every preview build may read.
 
-To install private `@lpm.dev` packages, add a read policy for the project under **Settings → Tokens** on lpm.dev, and set `LPM_OIDC_READ_POLICY_ID` to its ID in the project's environment variables. See [Vercel builds](/docs/infra/authentication#vercel-builds) in Authentication.
+To install private `@lpm.dev` packages, add a read policy for this project under **Settings → Tokens** on lpm.dev and set `LPM_OIDC_READ_POLICY_ID` to its ID in the project's environment variables. You make read policies on lpm.dev only. See [Vercel builds](/docs/infra/authentication#vercel-builds) in Authentication.
 
 ## JSON output
 

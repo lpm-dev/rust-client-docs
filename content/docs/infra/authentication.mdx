@@ -22,7 +22,7 @@ lpm whoami --json
 | --- | --- | --- |
 | Browser login | Local work with LPM.dev Registry | Operating-system credential storage, with an encrypted file fallback |
 | Environment token | CI, containers, or one command | Process environment |
-| CI identity (OIDC) | LPM.dev Registry package reads in GitHub Actions, GitLab.com CI, or Vercel builds | Short-lived OIDC exchange |
+| CI identity (OIDC) | LPM.dev Registry package reads in GitHub Actions or Vercel builds, and `.npmrc` setup in GitLab.com CI | Short-lived OIDC exchange |
 | npm Trusted Publishing | npm publication from a trusted CI workflow | Short-lived OIDC exchange |
 | GitHub CLI or GitLab CLI | Package publication through an existing host session | `gh` or `glab` storage |
 | Stored registry token | Publication without a host session | LPM CLI credential storage |
@@ -66,35 +66,70 @@ Give the job a read-scoped token as `LPM_TOKEN`:
 LPM_TOKEN=<TOKEN> lpm ci
 ```
 
-Since LPM CLI 0.91.0, a job without a credential of its own can use its CI identity instead. When LPM.dev Registry refuses a package read and the job sent no credential, LPM CLI exchanges the job's OIDC token for a short-lived read token and retries the read. It exchanges at most once in a run, and sends the read token only to the registry that issued it. Installs of public packages never exchange.
+Since LPM CLI 0.91.0, a job without a credential of its own, with no `LPM_TOKEN` and no login, can use its CI identity instead. When LPM.dev Registry refuses a package read, LPM CLI exchanges the job's OIDC token for a short-lived read token and retries the read. Installs of public packages never exchange.
+
+A refused read exchanges only an OIDC token that the job can get fresh for each exchange:
 
 | CI | What the job needs | What the read token can read |
 | --- | --- | --- |
 | GitHub Actions | `permissions: id-token: write`, in a run started by `push`, `release`, `workflow_dispatch`, `schedule`, or `repository_dispatch` | What the LPM.dev account connected to the GitHub user who started the run can read |
-| GitLab.com CI | `LPM_OIDC_TOKEN` with the audience `https://lpm.dev`, in a pipeline started by `push`, `web`, `schedule`, `api`, or `trigger` | What the LPM.dev account connected to the GitLab user who started the pipeline can read |
-| Vercel builds | LPM CLI 0.91.0 or later and `LPM_OIDC_READ_POLICY_ID` | What the read policy reaches. See [Vercel builds](#vercel-builds). |
+| Vercel builds | `LPM_OIDC_READ_POLICY_ID`, set to the ID of a read policy | What the read policy reaches. See [Vercel builds](#vercel-builds). |
 
-Connect a GitHub or GitLab account to your LPM.dev account under **Settings → Security** on lpm.dev. Pull request runs and merge request pipelines don't qualify.
+Connect a GitHub account to your LPM.dev account under **Settings → Security** on lpm.dev. Pull request runs don't qualify.
 
-These commands exchange this way: `lpm install`, `lpm ci`, `lpm add`, `lpm remove`, `lpm uninstall`, `lpm upgrade`, `lpm outdated`, `lpm fetch`, `lpm resolve`, `lpm tidy`, `lpm dlx`, `lpm info`, `lpm download`, `lpm why`, and `lpm audit`. When the [npm firewall](/docs/guides/firewall) is on and the job has no credential, its checks exchange at the start, and the package reads use the same read token. Publishing never uses a read token.
+A refused read never spends `LPM_OIDC_TOKEN`, such as the token that a GitLab job's `id_tokens` sets. LPM.dev Registry accepts each such token once, so the job keeps it for [`lpm publish`](/docs/packages/publish). While `LPM_OIDC_TOKEN` is set, refused reads don't exchange at all, even in GitHub Actions or a Vercel build. Outside GitHub Actions, the legacy `LPM_GITLAB_OIDC_TOKEN` works the same way. GitLab jobs read private packages with `LPM_TOKEN`, or, for an npm-compatible client, with the `.npmrc` that [`lpm setup ci npmrc --oidc`](/docs/infra/setup#create-npmrc-for-ci) writes.
 
-If the exchange fails, LPM CLI prints a warning with the reason and doesn't try again in that run. The refused read keeps its own error. A refusal from LPM.dev Registry includes its code and message, such as:
+Every command can exchange this way except `lpm publish`, `lpm unpublish`, `lpm deprecate`, `lpm undeprecate`, `lpm version`, `lpm release`, `lpm stage`, `lpm env`, `lpm setup`, `lpm login`, `lpm logout`, and `lpm token-rotate`. [`lpm env pull --oidc`](/docs/dev/env#oidc-policies-ci) and [`lpm setup ci npmrc --oidc`](/docs/infra/setup#create-npmrc-for-ci) make exchanges of their own. Publishing never uses a read token.
+
+When the [npm firewall](/docs/guides/firewall) is on and the job has no credential, its checks exchange at the start, and the package reads share that read token. The firewall's exchange can also use `LPM_OIDC_TOKEN` or the legacy `LPM_GITLAB_OIDC_TOKEN`, which then can't be exchanged again.
+
+#### Read token lifetime
+
+- A command exchanges once and shares the read token across all of its reads.
+- LPM CLI sends the read token only to the registry that issued it.
+- The read token isn't sent in the last 60 seconds before it expires. LPM CLI exchanges again when LPM.dev Registry then refuses a read, or when it refuses the token itself.
+- A command makes at most 3 exchanges, and doesn't try a failed exchange again.
+
+LPM.dev Registry allows 10 exchanges a minute for each repository or Vercel project environment, and 60 an hour for each Vercel deployment. Jobs that run at the same time, such as a CI matrix, share these limits.
+
+#### When the exchange fails
+
+A read that needed the exchange fails with the error code `auth_required`. The message includes the reason, with the code and message from LPM.dev Registry:
 
 ```
-OIDC exchange failed with HTTP 403 Forbidden (OIDC_DEPLOYMENT_ENVIRONMENT_NOT_ALLOWED): The read policy for acme/web doesn't let preview builds read packages.
+authentication required: this CI job's OIDC token couldn't be exchanged for a read token: registry error: OIDC exchange failed with HTTP 403 Forbidden (OIDC_DEPLOYMENT_ENVIRONMENT_NOT_ALLOWED): The read policy for acme/web doesn't let preview builds read packages.
 ```
 
-Text in the refusal that repeats the job's token is cut out.
+The help text, and `next_steps` in `--json` output, tell you to fix what the reason names in the read policy under **Settings → Tokens** on lpm.dev, or to set `LPM_TOKEN`. Text in the reason that repeats the job's token is cut out.
+
+| Code from LPM.dev Registry | What to fix |
+| --- | --- |
+| `OIDC_READ_POLICY_REQUIRED` | The exchange named no read policy. Set `LPM_OIDC_READ_POLICY_ID`. |
+| `OIDC_READ_POLICY_INVALID` | `LPM_OIDC_READ_POLICY_ID` isn't a read policy ID. |
+| `OIDC_READ_POLICY_NOT_FOUND` | No read policy with this ID trusts the Vercel project. Check the ID, or add the project under **Settings → Tokens**. |
+| `OIDC_READ_POLICY_OWNER_UNAVAILABLE` | The account or organization that holds the policy was deleted. |
+| `OIDC_READ_POLICY_DISABLED` | LPM.dev Registry turned the policy off. The message says why. |
+| `OIDC_READ_POLICY_OWNER_UNAUTHORIZED` | The member who saved an organization's policy is no longer an owner or admin. Another owner or admin must save it again. |
+| `OIDC_READ_POLICY_BUSY` | The policy changed during the exchange. Run the job again. |
+| `OIDC_DEPLOYMENT_ENVIRONMENT_NOT_ALLOWED` | The policy doesn't let builds of this deployment environment read packages. |
+
+When a command goes on without the read, as it does for an optional dependency, it prints the reason and the same advice once, as a warning at its end. It does the same when it fails with an error that doesn't include the reason.
+
+[`lpm audit`](/docs/packages/audit#inventory-and-network-requests) reads each package that a metadata batch left out again, without a cached copy. It fails and names any package that LPM.dev Registry no longer shows.
 
 ### Vercel builds
 
-Vercel builds need LPM CLI 0.91.0 or later. A Vercel build's token names no person, so a build reads private, Pool, and Marketplace packages through a read policy that you save on lpm.dev:
+Vercel builds need LPM CLI 0.91.0 or later. A Vercel build's token names no person, so a build reads private, Pool, and Marketplace packages through a read policy. You make read policies on lpm.dev. LPM CLI has no command for them:
 
 1. Open **Settings → Tokens** on lpm.dev, for your account or for the organization. Under **Vercel builds**, add the Vercel project by its team ID (`team_…`) and project ID (`prj_…`). Choose the builds that can install: production builds, preview builds, or a custom environment.
-2. In the Vercel project's environment variables, set `LPM_OIDC_READ_POLICY_ID` to the ID of the policy, in each environment that the policy lets in.
+2. In the Vercel project's environment variables, set `LPM_OIDC_READ_POLICY_ID` to the policy ID that lpm.dev shows under **Settings → Tokens**, in each environment that the policy lets in.
 3. Install with LPM CLI in the build. [`lpm setup ci vercel`](/docs/infra/setup#print-a-vercel-build-configuration) prints an `installCommand` that does.
 
-LPM CLI asks Vercel to re-issue the build's token for the audience `https://lpm.dev`, and sends the new token only to `https://lpm.dev` itself. Without `LPM_OIDC_READ_POLICY_ID`, a Vercel build doesn't exchange, and a private package read fails as it does without a login. A value that isn't a UUID stops the exchange before anything is sent.
+Only a Vercel build sends a read policy ID. GitHub Actions jobs don't need one.
+
+LPM CLI asks Vercel to re-issue the build's token for the audience `https://lpm.dev`, and sends the new token only to `https://lpm.dev` itself. If `--registry` or `LPM_REGISTRY_URL` selects another registry, or adds a path, a port, a query, or credentials to `https://lpm.dev`, the exchange fails before LPM CLI asks Vercel. The error then says to set `LPM_TOKEN` to a token that can read from that registry.
+
+Without `LPM_OIDC_READ_POLICY_ID`, a Vercel build doesn't exchange, and a private package read fails as it does without a login. A value that isn't a UUID fails the exchange before anything is sent, and the error says what the value must be.
 
 A personal policy reaches the packages that your own tokens reach. An organization policy reaches what the organization's tokens reach. Every push to any branch builds a preview, as does `vercel deploy` run by any member of the team, and so do pull requests from forks: after a team member approves them, or all of them if the project's Git Fork Protection is off. Let preview builds in only if each of those builds may install every package that the policy reaches. A policy can't limit builds to a branch or a commit.
 
@@ -299,7 +334,7 @@ Inspect the credential priority for the selected registry. Remove the environmen
 
 Check the `.npmrc` route, credential path, and file permissions. A publish login alone does not authenticate package reads.
 
-In CI without `LPM_TOKEN`, look for the warning about the OIDC exchange before the error. It says why the job couldn't get a read token. See [LPM.dev Registry packages](#lpmdev-registry-packages).
+In CI without `LPM_TOKEN`, an error that says the job's OIDC token couldn't be exchanged for a read token includes the reason from LPM.dev Registry. See [When the exchange fails](#when-the-exchange-fails).
 
 ```bash
 chmod 600 ~/.npmrc
