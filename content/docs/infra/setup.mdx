@@ -1,16 +1,16 @@
 ---
 title: lpm setup
-description: "Configure .npmrc authentication or print GitHub Actions and GitLab CI workflows."
+description: "Configure .npmrc authentication, or print GitHub Actions, GitLab CI, and Vercel build configurations."
 ---
 
-Use `lpm setup` to configure registry access or create a starting workflow for CI secrets.
+Use `lpm setup` to configure registry access or create a starting workflow or build configuration for CI secrets.
 
 ```bash
 lpm setup ci [TARGET] [--env <ENV>] [--registry <REGISTRY>] [--oidc]
 lpm setup local [--days <DAYS>]
 ```
 
-The `ci` command requires a target: `npmrc`, `github-actions`, or `gitlab`.
+The `ci` command requires a target: `npmrc`, `github-actions`, `gitlab`, or `vercel`.
 
 ## Quickstart
 
@@ -30,6 +30,7 @@ npm install
 | `lpm setup local` | Writes a new read-only token to the project `.npmrc`, or to npm's user configuration when Git tracks `.npmrc` | npm, pnpm, Yarn 1, or Bun needs local access to private `@lpm.dev/*` packages |
 | `lpm setup ci github-actions` | Prints an OIDC workflow fragment and an authorization command | GitHub Actions must pull project secrets with `lpm env` |
 | `lpm setup ci gitlab` | Prints an OIDC job fragment and an authorization command | GitLab.com CI must pull project secrets with `lpm env` |
+| `lpm setup ci vercel` | Prints a `vercel.json` with an install and a build command, and an authorization command | Vercel builds must install with LPM CLI and pull project secrets with `lpm env` |
 
 npm, pnpm, Yarn 1, and Bun read the generated `.npmrc`. The registry URL in it ends with a slash, which Bun needs to keep the `/api/registry` path. Yarn 2 and later don't read `.npmrc`. They take the registry from `npmScopes` in `.yarnrc.yml`.
 
@@ -51,13 +52,14 @@ lpm setup ci npmrc --json                  # configure npm-compatible CI clients
 lpm setup local --days 30 --json            # create a local project token
 lpm setup ci github-actions --env staging  # print a secrets workflow
 lpm setup ci gitlab --env production --json # return the workflow as JSON
+lpm setup ci vercel                         # print a vercel.json for Vercel builds
 ```
 
 ## Project configuration in `lpm.json`
 
-The GitHub Actions and GitLab targets prepare OIDC workflows for [`lpm env pull`](/docs/dev/env#oidc-policies-ci).
+The GitHub Actions, GitLab, and Vercel targets prepare OIDC workflows for [`lpm env pull`](/docs/dev/env#oidc-policies-ci).
 
-These workflows use the `vault` field in `lpm.json`. The generated deploy step runs [`lpm run deploy`](/docs/dev/run). This example defines the script in `lpm.json`.
+These workflows use the `vault` field in `lpm.json`. The generated GitHub Actions and GitLab deploy step runs [`lpm run deploy`](/docs/dev/run), and the Vercel build command runs `npm run build`. This example defines the deploy script in `lpm.json`.
 
 ```json title="lpm.json"
 {
@@ -84,7 +86,7 @@ Replace this placeholder before you use the workflow. A malformed `lpm.json` or 
 
 The generated vault value is quoted. A vault ID cannot contain a GitHub expression.
 
-The GitLab job can read the vault ID from the checked-out `lpm.json` file. The setup command does not change `lpm.json`.
+The GitLab job and the Vercel build read the vault ID from the checked-out `lpm.json` file. The setup command does not change `lpm.json`.
 
 `lpm setup ci npmrc` and `lpm setup local` do not use `lpm.json`.
 
@@ -139,7 +141,13 @@ Use `--oidc` to require a CI identity exchange, unless setup is completing a pen
 lpm setup ci npmrc --oidc
 ```
 
-GitHub Actions needs `permissions: id-token: write`. GitLab.com CI needs `LPM_OIDC_TOKEN` with the `https://lpm.dev` audience.
+GitHub Actions needs `permissions: id-token: write`. GitLab.com CI needs `LPM_OIDC_READ_TOKEN`, or else `LPM_OIDC_TOKEN`, with the `https://lpm.dev` audience. Their jobs get a read token for the LPM.dev account connected to the user who started the job. See [LPM.dev Registry packages](/docs/infra/authentication#lpmdev-registry-packages).
+
+The command exchanges `LPM_OIDC_READ_TOKEN` first, ahead of `LPM_OIDC_TOKEN` and the GitHub Actions runtime, so that `LPM_OIDC_TOKEN` stays for [`lpm publish`](/docs/packages/publish). LPM.dev Registry exchanges each token once, so the command is the job's one LPM CLI command that reads with that token. LPM CLI sends `LPM_OIDC_READ_TOKEN` only to `https://lpm.dev` itself; with another registry selected, the command stops before it sends anything. See [GitLab.com CI](/docs/infra/authentication#gitlabcom-ci).
+
+A Vercel build needs LPM CLI 0.91.0 or later and a read policy on lpm.dev. Set `LPM_OIDC_READ_POLICY_ID` to the ID that lpm.dev shows for the policy under **Settings → Tokens**. Without it, the command stops before it sends anything and says to set it. LPM CLI has Vercel re-issue the build's token for the audience `https://lpm.dev`, and sends the new token only to `https://lpm.dev` itself. With `--registry` or `LPM_REGISTRY_URL` set to any other registry, the command stops before it asks Vercel. See [Vercel builds](/docs/infra/authentication#vercel-builds).
+
+When LPM.dev Registry refuses the exchange, the error includes its code and message, such as `OIDC_READ_POLICY_DISABLED`, and `.npmrc` stays unchanged.
 
 An OIDC error stops the command. It does not use `LPM_TOKEN` or a saved login as a fallback.
 
@@ -294,11 +302,29 @@ lpm setup ci gitlab --env staging
 
 The command prints three items:
 
-1. A GitLab CI job fragment with an `LPM_OIDC_TOKEN` identity token
+1. A GitLab CI job fragment with two identity tokens
 2. An `lpm env oidc allow` command for the numeric project ID
 3. An instruction to configure the returned policy ID as `LPM_OIDC_POLICY_ID`
 
-The identity token uses the `https://lpm.dev` audience. The checked-out `lpm.json` file supplies the vault ID.
+For `lpm setup ci gitlab`, the job fragment is:
+
+```yaml title=".gitlab-ci.yml"
+deploy:
+  id_tokens:
+    # For `lpm env pull --oidc` and `lpm publish`.
+    LPM_OIDC_TOKEN:
+      aud: https://lpm.dev
+    # For reading private @lpm.dev packages and npm firewall checks. LPM.dev
+    # takes each token once, so one LPM command in this job can read with it.
+    LPM_OIDC_READ_TOKEN:
+      aud: https://lpm.dev
+  script:
+    - npm install -g @lpm-registry/cli
+    - lpm env pull --oidc --env=production --output=.env
+    - lpm run deploy
+```
+
+Both identity tokens use the `https://lpm.dev` audience. `LPM_OIDC_TOKEN` pulls the env and publishes. `LPM_OIDC_READ_TOKEN` reads private `@lpm.dev` packages and makes the npm firewall's checks, so a read never spends the token that `lpm publish` needs. One LPM CLI command in the job can read with it. See [GitLab.com CI](/docs/infra/authentication#gitlabcom-ci). The checked-out `lpm.json` file supplies the vault ID.
 
 The command prints output only. It does not create or change `.gitlab-ci.yml`.
 
@@ -310,9 +336,53 @@ Create `LPM_OIDC_POLICY_ID` as a GitLab CI/CD variable before the first pull. Ma
 
 The alias `gitlab-ci` selects the same target. Self-managed GitLab issuers are not supported for this workflow.
 
+## Print a Vercel build configuration
+
+Vercel builds need LPM CLI 0.91.0 or later. Print a `vercel.json` that installs with LPM CLI and pulls each build's env:
+
+```bash
+lpm setup ci vercel
+lpm setup ci vercel --env staging
+```
+
+The command prints three items:
+
+1. A `vercel.json` with an `installCommand` and a `buildCommand`
+2. An `lpm env oidc allow` command for the project's production builds
+3. Where to set the returned policy ID, what preview and custom environment builds need, and how to install private packages
+
+```json title="vercel.json"
+{
+  "installCommand": "npm install -g @lpm-registry/cli && \"$(npm prefix -g)/bin/lpm\" install",
+  "buildCommand": "\"$(npm prefix -g)/bin/lpm\" env pull --oidc --env=\"${VERCEL_TARGET_ENV:?expose system environment variables to builds, or pass --env}\" --output=.env.local && npm run build"
+}
+```
+
+The command prints output only. It does not create or change `vercel.json`. Merge the two commands into the project's `vercel.json`, or set them in the project's build settings on Vercel.
+
+- `installCommand` installs the latest LPM CLI with npm, then runs [`lpm install`](/docs/packages/install). Vercel sets `CI`, so the install uses `lpm.lock` in frozen mode when the project has one.
+- Both commands run `"$(npm prefix -g)/bin/lpm"`, the LPM CLI that the install command just installed. Vercel restores the project's `node_modules` from its build cache and puts `node_modules/.bin` first on `PATH`, where an older `lpm` can be.
+- `installCommand` exchanges the build's OIDC token only when a private `@lpm.dev` package needs it. See [Vercel builds](/docs/infra/authentication#vercel-builds) in Authentication.
+- `buildCommand` pulls the env named after the build's deployment environment: `VERCEL_TARGET_ENV` is `production`, `preview`, or a custom environment's name. Vercel sets it when the project exposes system environment variables to builds. When it is unset or empty, the shell stops the build with `expose system environment variables to builds, or pass --env`, instead of pulling the default env.
+- `--output=.env.local` writes the values to a file that frameworks such as Next.js read during the build. Then the command runs the project's `build` script with `npm run build`.
+
+The printed authorization command uses placeholders:
+
+```bash
+lpm env oidc allow --allow-server-decryption --provider=vercel --team=<team-slug> --project=<project-name> --vercel-env=production --env=production
+```
+
+Replace them, then run it from a logged-in development machine. See [Vercel builds](/docs/dev/env#vercel-builds) for the flags, the lookups, and what each deployment environment lets in. Set the returned policy ID as `LPM_OIDC_POLICY_ID` in the Vercel project's Production environment variables only.
+
+Preview builds pull the env named `preview`, and each custom environment's builds pull the env named after it. Each needs a policy of its own, with its ID set in that environment's variables. A preview policy takes `--vercel-env=preview --allow-preview --env=preview`. Every push to any branch builds a preview, so give that policy only envs that such builds may read.
+
+With `--env <NAME>`, the build command pulls that env in every deployment environment, and the authorization command names it. A preview build would then need a policy that lets preview builds read it. Leave out `--env` so that each environment pulls the env named after it, unless that env holds nothing more than every preview build may read.
+
+To install private `@lpm.dev` packages, add a read policy for this project under **Settings → Tokens** on lpm.dev and set `LPM_OIDC_READ_POLICY_ID` to its ID in the project's environment variables. You make read policies on lpm.dev only. See [Vercel builds](/docs/infra/authentication#vercel-builds) in Authentication.
+
 ## JSON output
 
-All setup modes support `--json`. The workflow targets return the generated text without human instructions on stdout:
+All setup modes support `--json`. The workflow targets, Vercel included, return the generated text without human instructions on stdout:
 
 ```bash
 lpm setup ci github-actions --env staging --json > setup.json
@@ -323,12 +393,12 @@ jq -r '.authorization_command' setup.json
 | Field | Workflow target result |
 | --- | --- |
 | `success` | `true` when generation succeeds |
-| `platform` | `github-actions` or `gitlab`, including when you use an alias |
-| `environment` | The selected secret environment |
-| `workflow_path` | The suggested workflow file |
-| `workflow` | The YAML fragment |
+| `platform` | `github-actions`, `gitlab`, or `vercel`, including when you use an alias |
+| `environment` | The selected secret environment. For `vercel` without `--env`, `$VERCEL_TARGET_ENV` |
+| `workflow_path` | The suggested workflow file, such as `vercel.json` |
+| `workflow` | The YAML fragment, or the `vercel.json` content |
 | `authorization_command` | The policy command with placeholders to replace |
-| `policy_instruction` | Where to configure `LPM_OIDC_POLICY_ID` |
+| `policy_instruction` | Where to configure `LPM_OIDC_POLICY_ID`. For `vercel`, also what preview and custom environment builds and private package installs need |
 
 The `npmrc` and `local` modes write their files and return redacted metadata. They never print the bearer token in JSON.
 
@@ -365,9 +435,10 @@ If a generated local block belongs to another registry, use that registry URL fo
 | `lpm setup ci npmrc` | `-r`, `--registry <URL>` | Use another LPM-compatible registry base URL |
 | `lpm setup ci npmrc` | `--oidc` | Require a CI OIDC exchange without fallback, unless completing a pending retirement |
 | GitHub Actions or GitLab CI | `--env <NAME>` | Set the secret environment in the workflow and policy command. The default is `production` |
+| `lpm setup ci vercel` | `--env <NAME>` | Pull this env in every deployment environment. The default pulls the env named after each build's deployment environment |
 | `lpm setup local` | `-d`, `--days <DAYS>` | Set the read-only token lifetime from 1 through 90 days. The default is 30 |
 
-Use only the flags listed for the selected target. The `npmrc` target rejects `--env`. The GitHub Actions and GitLab targets reject `--registry` and `--oidc`. The aliases use the same rules.
+Use only the flags listed for the selected target. The `npmrc` target rejects `--env`. The GitHub Actions, GitLab, and Vercel targets reject `--registry` and `--oidc`. The aliases use the same rules.
 
 An invalid flag stops the command before it writes a file or prints a workflow fragment.
 
