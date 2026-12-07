@@ -22,6 +22,7 @@ lpm whoami --json
 | --- | --- | --- |
 | Browser login | Local work with LPM.dev Registry | Operating-system credential storage, with an encrypted file fallback |
 | Environment token | CI, containers, or one command | Process environment |
+| CI identity (OIDC) | LPM.dev Registry package reads in GitHub Actions, GitLab.com CI, or Vercel builds | Short-lived OIDC exchange |
 | npm Trusted Publishing | npm publication from a trusted CI workflow | Short-lived OIDC exchange |
 | GitHub CLI or GitLab CLI | Package publication through an existing host session | `gh` or `glab` storage |
 | Stored registry token | Publication without a host session | LPM CLI credential storage |
@@ -56,6 +57,54 @@ For one publication, use `lpm publish --publish-registry <URL>`. The selected UR
 Package reads use `.npmrc` routes. Only `@lpm.dev/*` packages always route through LPM.dev Registry. See [Registries](/docs/registries) for route selection.
 
 ## Private packages in CI
+
+### LPM.dev Registry packages
+
+Give the job a read-scoped token as `LPM_TOKEN`:
+
+```bash
+LPM_TOKEN=<TOKEN> lpm ci
+```
+
+Since LPM CLI 0.91.0, a job without a credential of its own can use its CI identity instead. When LPM.dev Registry refuses a package read and the job sent no credential, LPM CLI exchanges the job's OIDC token for a short-lived read token and retries the read. It exchanges at most once in a run, and sends the read token only to the registry that issued it. Installs of public packages never exchange.
+
+| CI | What the job needs | What the read token can read |
+| --- | --- | --- |
+| GitHub Actions | `permissions: id-token: write`, in a run started by `push`, `release`, `workflow_dispatch`, `schedule`, or `repository_dispatch` | What the LPM.dev account connected to the GitHub user who started the run can read |
+| GitLab.com CI | `LPM_OIDC_TOKEN` with the audience `https://lpm.dev`, in a pipeline started by `push`, `web`, `schedule`, `api`, or `trigger` | What the LPM.dev account connected to the GitLab user who started the pipeline can read |
+| Vercel builds | LPM CLI 0.91.0 or later and `LPM_OIDC_READ_POLICY_ID` | What the read policy reaches. See [Vercel builds](#vercel-builds). |
+
+Connect a GitHub or GitLab account to your LPM.dev account under **Settings → Security** on lpm.dev. Pull request runs and merge request pipelines don't qualify.
+
+These commands exchange this way: `lpm install`, `lpm ci`, `lpm add`, `lpm remove`, `lpm uninstall`, `lpm upgrade`, `lpm outdated`, `lpm fetch`, `lpm resolve`, `lpm tidy`, `lpm dlx`, `lpm info`, `lpm download`, `lpm why`, and `lpm audit`. When the [npm firewall](/docs/guides/firewall) is on and the job has no credential, its checks exchange at the start, and the package reads use the same read token. Publishing never uses a read token.
+
+If the exchange fails, LPM CLI prints a warning with the reason and doesn't try again in that run. The refused read keeps its own error. A refusal from LPM.dev Registry includes its code and message, such as:
+
+```
+OIDC exchange failed with HTTP 403 Forbidden (OIDC_DEPLOYMENT_ENVIRONMENT_NOT_ALLOWED): The read policy for acme/web doesn't let preview builds read packages.
+```
+
+Text in the refusal that repeats the job's token is cut out.
+
+### Vercel builds
+
+Vercel builds need LPM CLI 0.91.0 or later. A Vercel build's token names no person, so a build reads private, Pool, and Marketplace packages through a read policy that you save on lpm.dev:
+
+1. Open **Settings → Tokens** on lpm.dev, for your account or for the organization. Under **Vercel builds**, add the Vercel project by its team ID (`team_…`) and project ID (`prj_…`). Choose the builds that can install: production builds, preview builds, or a custom environment.
+2. In the Vercel project's environment variables, set `LPM_OIDC_READ_POLICY_ID` to the ID of the policy, in each environment that the policy lets in.
+3. Install with LPM CLI in the build. [`lpm setup ci vercel`](/docs/infra/setup#print-a-vercel-build-configuration) prints an `installCommand` that does.
+
+LPM CLI asks Vercel to re-issue the build's token for the audience `https://lpm.dev`, and sends the new token only to `https://lpm.dev` itself. Without `LPM_OIDC_READ_POLICY_ID`, a Vercel build doesn't exchange, and a private package read fails as it does without a login. A value that isn't a UUID stops the exchange before anything is sent.
+
+A personal policy reaches the packages that your own tokens reach. An organization policy reaches what the organization's tokens reach. Every push to any branch builds a preview, as does `vercel deploy` run by any member of the team, and so do pull requests from forks: after a team member approves them, or all of them if the project's Git Fork Protection is off. Let preview builds in only if each of those builds may install every package that the policy reaches. A policy can't limit builds to a branch or a commit.
+
+LPM.dev Registry turns a policy off in some cases, such as when the member who saved an organization's policy leaves the organization, or after an account recovery. A build then fails with `OIDC_READ_POLICY_DISABLED`. See [Install without a stored token](https://lpm.dev/docs/integrations/deployment#install-without-a-stored-token) on lpm.dev for every case.
+
+To install with another npm-compatible client in the build, run `lpm setup ci npmrc --oidc` before its install. See [Create `.npmrc` for CI](/docs/infra/setup#create-npmrc-for-ci).
+
+To pull the build's env as well, see [Vercel builds](/docs/dev/env#vercel-builds) in `lpm env`.
+
+### npm-compatible registries
 
 For npm-compatible reads, configure both the registry route and its credential reference:
 
@@ -249,6 +298,8 @@ Inspect the credential priority for the selected registry. Remove the environmen
 ### A private install returns an authentication error
 
 Check the `.npmrc` route, credential path, and file permissions. A publish login alone does not authenticate package reads.
+
+In CI without `LPM_TOKEN`, look for the warning about the OIDC exchange before the error. It says why the job couldn't get a read token. See [LPM.dev Registry packages](#lpmdev-registry-packages).
 
 ```bash
 chmod 600 ~/.npmrc

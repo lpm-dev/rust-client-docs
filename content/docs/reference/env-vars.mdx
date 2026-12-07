@@ -59,20 +59,26 @@ A selected provider failure stops the operation instead of trying another identi
 
 | Workflow | Token order | Required audience |
 | --- | --- | --- |
-| LPM.dev Registry exchange | `LPM_OIDC_TOKEN`, GitHub Actions runtime, `LPM_GITLAB_OIDC_TOKEN` | `https://lpm.dev` |
+| LPM.dev Registry exchange | `LPM_OIDC_TOKEN`, GitHub Actions runtime, `LPM_GITLAB_OIDC_TOKEN`, then a Vercel build's token for `lpm env pull --oidc`, and for package reads when `LPM_OIDC_READ_POLICY_ID` is set | `https://lpm.dev` |
 | npm Trusted Publishing | `NPM_ID_TOKEN`, GitHub Actions runtime | `npm:registry.npmjs.org` |
 | Generated Sigstore provenance | GitHub Actions runtime, `SIGSTORE_ID_TOKEN`, `LPM_GITLAB_OIDC_TOKEN` | `sigstore` |
 
 GitHub Actions supplies `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` with `permissions: id-token: write`.
 Both values must be nonblank. LPM CLI requests the audience for the selected workflow and preserves other endpoint query parameters.
 `LPM_OIDC_TOKEN` does not supply Sigstore provenance or npm Trusted Publishing.
+Publishing never uses a Vercel build's token.
 
 | Variable | Behavior |
 | --- | --- |
 | `LPM_OIDC_POLICY_ID` | Policy UUID for [`lpm env pull --oidc`](/docs/dev/env). `--policy-id` takes precedence. The value must be a UUIDv4. Blank or invalid values fail. |
+| `LPM_OIDC_READ_POLICY_ID` | ID of the read policy, under **Settings → Tokens** on lpm.dev, that a Vercel build's package reads go through. LPM CLI 0.91.0 or later. Blank values act as absent. Any other value must be a UUID, or the exchange stops before anything is sent. GitHub Actions and GitLab.com jobs don't need it. See [Vercel builds](/docs/infra/authentication#vercel-builds). |
+| `VERCEL_OIDC_TOKEN` | A Vercel build's OIDC token. LPM CLI 0.91.0 or later has Vercel re-issue it for the audience `https://lpm.dev` and sends the new token only to `https://lpm.dev` itself. Vercel sets it in the builds of projects with OIDC federation on. |
+| `VERCEL_OIDC_TOKEN_FILE` | A file that holds the Vercel build's token. A nonempty value takes precedence over `VERCEL_OIDC_TOKEN`. A file that can't be read, isn't a regular file, or is empty stops the exchange. |
+| `VERCEL_TOKEN` | Vercel access token for the name lookups and ID checks of [`lpm env oidc allow --provider=vercel`](/docs/dev/env#vercel-builds), before the token that `lpm login --vercel` stored. Vercel Remote Cache reads `TURBO_TOKEN` instead. |
 | `LPM_VAULT_ID` | Project ID for `lpm env pull --oidc` only. A trimmed, nonblank value overrides `lpm.json > vault`. Blank values use the local field. |
 
 Other environment commands ignore `LPM_VAULT_ID`.
+`lpm run` and `lpm exec` remove `VERCEL_OIDC_TOKEN` and `VERCEL_OIDC_TOKEN_FILE` from the processes they start, as they do other inherited credentials.
 See [CI setup](/docs/guides/ci-cd-setup), [package publishing](/docs/guides/publishing-a-package), and [environment project identity](/docs/infra/secrets-vault#configure-a-project).
 
 ## npm publish and provenance
@@ -201,7 +207,7 @@ See [Installation](/docs/installation).
 | `TURBO_TEAMID`, `TURBO_TEAM` | The Vercel team for `TURBO_TOKEN`, in that order, before `remoteCache.team`. `TURBO_TEAMID` is always sent as a team ID. A `TURBO_TEAM` value that starts with `team_` is a team ID; any other value is a slug. |
 | `VERCEL_ARTIFACTS_TOKEN` | Vercel token for the `vercel` provider when `TURBO_TOKEN` is unset. Vercel sets it in its builds. |
 | `VERCEL_ARTIFACTS_OWNER` | The Vercel team ID for `VERCEL_ARTIFACTS_TOKEN`, before `remoteCache.team`. Vercel sets it in its builds. |
-| `LPM_VERCEL_API_URL` | Vercel-compatible API for the `vercel` provider, instead of `https://api.vercel.com`. HTTPS, or HTTP to a loopback address, without credentials, a query, or a fragment. It receives only a token from the environment, never the stored Vercel login, and `lpm login --vercel` refuses to run while it is set. |
+| `LPM_VERCEL_API_URL` | Vercel-compatible API for the `vercel` provider and the lookups of `lpm env oidc allow --provider=vercel`, instead of `https://api.vercel.com`. HTTPS, or HTTP to a loopback address, without credentials, a query, or a fragment. It receives only a token from the environment, never the stored Vercel login, and `lpm login --vercel` refuses to run while it is set. |
 
 Cache Booleans accept `1`, `true`, `yes`, `on`, `0`, `false`, `no`, and `off`, with whitespace and case variations.
 Endpoints require HTTPS or HTTP loopback. HTTPS redirects cannot downgrade to HTTP.

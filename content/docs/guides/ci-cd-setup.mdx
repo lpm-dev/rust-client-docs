@@ -81,11 +81,19 @@ For LPM.dev Registry, store a read-scoped token in the CI secret store:
 
 For npm-compatible private registries, provide endpoint-scoped credentials through `.npmrc`. See [authentication](/docs/infra/authentication) for supported credential sources.
 
-### Use OIDC in the supported workflows
+### Use OIDC instead of a stored token
 
-Registry OIDC supports publication, hosted Firewall checks, and credential setup for other npm-compatible clients.
+Registry OIDC supports package reads, publication, hosted Firewall checks, and credential setup for other npm-compatible clients.
 
-It does not provide general OIDC authentication for `lpm ci` downloads of protected `@lpm.dev/*` packages. Use `LPM_TOKEN` for that workflow.
+Since LPM CLI 0.91.0, a job without `LPM_TOKEN` can install protected `@lpm.dev/*` packages through its CI identity. When LPM.dev Registry refuses a package read and the job sent no credential, LPM CLI exchanges the job's OIDC token for a short-lived read token, once, and retries the read. Installs of public packages never exchange.
+
+| CI | Setup |
+| --- | --- |
+| GitHub Actions | `permissions: id-token: write`. The read token reads what the LPM.dev account connected to the GitHub user who started the run can read. |
+| GitLab.com CI | `LPM_OIDC_TOKEN` with audience `https://lpm.dev`. The read token reads what the LPM.dev account connected to the GitLab user can read. |
+| Vercel builds | A read policy on lpm.dev, named by `LPM_OIDC_READ_POLICY_ID`. See [Vercel builds](#vercel-builds). |
+
+See [LPM.dev Registry packages](/docs/infra/authentication#lpmdev-registry-packages) for the commands that exchange, the triggers that qualify, and what a failed exchange reports.
 
 For an npm-compatible client that needs temporary Registry credentials:
 
@@ -102,6 +110,43 @@ GitHub Actions needs `permissions: id-token: write` on the trusted job. GitLab s
 Pull-request triggers do not qualify for this Registry exchange. Configure the required trust before the job runs.
 
 A supplied assertion cannot be reused after exchange. Obtain a fresh assertion for each independent exchange.
+
+## Vercel builds
+
+Vercel builds need LPM CLI 0.91.0 or later. A build can install private packages and pull its env with its own OIDC token, without a stored Registry token. Start by printing the configuration:
+
+```bash
+lpm setup ci vercel
+```
+
+1. **Authorize env pulls.** From a logged-in development machine, push the env project and authorize the project's production builds:
+
+   ```bash
+   lpm env push
+   lpm login --vercel
+   lpm env oidc allow --allow-server-decryption --provider=vercel --team=acme --project=web --env=production
+   ```
+
+   Set the printed policy ID as `LPM_OIDC_POLICY_ID` in the Vercel project's Production environment variables. Preview builds and each custom environment need a policy of their own. Every push to any branch builds a preview, so read [what each deployment environment lets in](/docs/dev/env#what-each-deployment-environment-lets-in) before you allow preview builds.
+
+2. **Allow installs.** Under **Settings → Tokens** on lpm.dev, add a read policy for the project. Set `LPM_OIDC_READ_POLICY_ID` to its ID in each Vercel environment that the policy lets in. See [Vercel builds](/docs/infra/authentication#vercel-builds) in Authentication.
+
+3. **Give builds their token.** In the Vercel project, turn on **Secure backend access with OIDC federation** under **Settings → Security**, so that builds get `VERCEL_OIDC_TOKEN`. Keep system environment variables exposed to builds, so that they get `VERCEL_TARGET_ENV`.
+
+4. **Add the commands** that `lpm setup ci vercel` printed:
+
+   ```json title="vercel.json"
+   {
+     "installCommand": "npm install -g @lpm-registry/cli && \"$(npm prefix -g)/bin/lpm\" install",
+     "buildCommand": "\"$(npm prefix -g)/bin/lpm\" env pull --oidc --env=\"${VERCEL_TARGET_ENV:?expose system environment variables to builds, or pass --env}\" --output=.env.local && \"$(npm prefix -g)/bin/lpm\" run build"
+   }
+   ```
+
+   The install exchanges the build's token only when a private package needs it. The build command pulls the env named after the build's deployment environment into `.env.local`, then runs `lpm run build`. See [Print a Vercel build configuration](/docs/infra/setup#print-a-vercel-build-configuration).
+
+Commit `lpm.json` with its `vault` field, or set `LPM_VAULT_ID` in the project's environment variables. A Vercel policy can't limit builds to a branch or a commit: anyone who can deploy the project to an allowed environment gets its access. Publishing never uses a Vercel build's token.
+
+For task results in the same builds, see [Vercel Remote Cache](/docs/guides/vercel-remote-cache).
 
 ## Understand frozen and offline installation
 
@@ -227,7 +272,9 @@ If a post-publish hook or availability wait fails, check the registry before ret
 | Missing or stale lockfile | Run an online [lpm install](/docs/packages/install) locally and review the updated lockfile. |
 | Offline install reports changed overrides | Run an online `lpm install` locally, commit `lpm.lock`, then retry. |
 | Offline package missing | Populate the matching store online before the offline step. |
-| OIDC exchange rejected | Check the trigger, trust configuration, audience, and assertion reuse. |
+| OIDC exchange rejected | Check the trigger, trust configuration, audience, and assertion reuse. The error includes LPM.dev Registry's code, such as `OIDC_ACCOUNT_NOT_LINKED` or `OIDC_READ_POLICY_DISABLED`. |
+| A Vercel build can't install private packages | Set `LPM_OIDC_READ_POLICY_ID` in that deployment environment, and check that the read policy lets its builds in. |
+| A Vercel build finds no OIDC token | Turn on **Secure backend access with OIDC federation** under **Settings → Security** in the Vercel project. |
 | Build tool missing | Declare it as a project dependency and use the intended runtime. |
 | Workspace selection is wrong | Preview it with [lpm filter](/docs/packages/workspaces). |
 
