@@ -91,7 +91,7 @@ Since LPM CLI 0.91.0, a job with no `LPM_TOKEN` and no login can install protect
 | --- | --- |
 | GitHub Actions | `permissions: id-token: write`. The read token reads what the LPM.dev account connected to the GitHub user who started the run can read. |
 | Vercel builds | A read policy on lpm.dev, named by `LPM_OIDC_READ_POLICY_ID`. See [Vercel builds](#vercel-builds). |
-| GitLab.com CI | Use `LPM_TOKEN`. A refused read never spends `LPM_OIDC_TOKEN`, so the job keeps it for `lpm publish`. For an npm-compatible client, use `lpm setup ci npmrc --oidc`. |
+| GitLab.com CI | `LPM_OIDC_READ_TOKEN`, a second `id_tokens` entry with `aud: https://lpm.dev`, as `lpm setup ci gitlab` prints. One LPM CLI command in the job can read with it. A read never spends `LPM_OIDC_TOKEN`, so the job keeps it for `lpm publish`. See [GitLab.com CI](/docs/infra/authentication#gitlabcom-ci). |
 
 See [LPM.dev Registry packages](/docs/infra/authentication#lpmdev-registry-packages) for the commands that exchange, the triggers that qualify, how long a read token lasts, and what a failed exchange reports.
 
@@ -105,11 +105,11 @@ lpm setup ci npmrc --oidc
 
 Exclude the credential file from artifacts and caches. Writing it does not authenticate LPM CLI's direct Registry downloads.
 
-GitHub Actions needs `permissions: id-token: write` on the trusted job. GitLab supplies `LPM_OIDC_TOKEN` with audience `https://lpm.dev`.
+GitHub Actions needs `permissions: id-token: write` on the trusted job. GitLab supplies `LPM_OIDC_READ_TOKEN`, or else `LPM_OIDC_TOKEN`, with audience `https://lpm.dev`. The command exchanges `LPM_OIDC_READ_TOKEN` first.
 
 Pull-request triggers do not qualify for this Registry exchange. Configure the required trust before the job runs.
 
-A supplied assertion cannot be reused after exchange. Obtain a fresh assertion for each independent exchange.
+LPM.dev Registry exchanges each supplied token once, for package reads and publishes together, so one LPM CLI command in a job can read with it. Each install that checks the npm firewall counts as one. A job with more reading commands needs `LPM_TOKEN`. [`lpm env pull --oidc`](/docs/dev/env#oidc-policies-ci) is checked on its own, so it doesn't spend a token for reads or publishes.
 
 ## Vercel builds
 
@@ -261,6 +261,12 @@ lpm publish --lpm --check --json
 lpm publish --lpm --ignore-scripts --yes --wait --json
 ```
 
+GitLab CI supplies `LPM_OIDC_TOKEN` from an `id_tokens` entry with `aud: https://lpm.dev`. LPM.dev Registry exchanges it once, so the job can publish once with it. `--check` doesn't exchange, but a dry run does. Give the job's installs `LPM_OIDC_READ_TOKEN`, so that a read never spends `LPM_OIDC_TOKEN`. See [GitLab.com CI](/docs/infra/authentication#gitlabcom-ci).
+
+`lpm publish` uses the Trusted Publisher exchange whenever the job has an OIDC token for it, and doesn't fall back to `LPM_TOKEN`. To publish with `LPM_TOKEN` in a job whose `LPM_OIDC_TOKEN` was spent, unset `LPM_OIDC_TOKEN` first.
+
+[`lpm release publish`](/docs/packages/release#trusted-publishing-in-ci) exchanges once for each LPM.dev Registry package. With a token that the job set, such as GitLab's `LPM_OIDC_TOKEN`, a release of more than one such package is refused before anything runs.
+
 Registry OIDC authentication and Sigstore provenance use different audiences. See [publishing a package](/docs/guides/publishing-a-package) for provenance and GitLab examples.
 
 If a post-publish hook or availability wait fails, check the registry before retrying. The version can already be uploaded.
@@ -274,7 +280,9 @@ If a post-publish hook or availability wait fails, check the registry before ret
 | Offline package missing | Populate the matching store online before the offline step. |
 | OIDC exchange rejected | Check the trigger, trust configuration, audience, and assertion reuse. The error includes LPM.dev Registry's code, such as `OIDC_ACCOUNT_NOT_LINKED` or `OIDC_READ_POLICY_DISABLED`. See [When the exchange fails](/docs/infra/authentication#when-the-exchange-fails). |
 | A Vercel build can't install private packages | Set `LPM_OIDC_READ_POLICY_ID` in that deployment environment, and check that the read policy lets its builds in. |
-| A GitLab job can't install private packages | Set `LPM_TOKEN`. A refused read never exchanges `LPM_OIDC_TOKEN`. |
+| A GitLab job can't install private packages | Add `LPM_OIDC_READ_TOKEN` as a second `id_tokens` entry with `aud: https://lpm.dev`, or set `LPM_TOKEN`. A refused read never exchanges `LPM_OIDC_TOKEN`. |
+| `OIDC_ASSERTION_REUSED` | An earlier LPM CLI command in the job exchanged the token. The error names the variable. A job with more than one reading command needs `LPM_TOKEN`. Add `LPM_OIDC_READ_TOKEN` so that reads don't spend `LPM_OIDC_TOKEN`. To publish in a job whose `LPM_OIDC_TOKEN` was spent, unset it and set `LPM_TOKEN`. See [A token that was spent](/docs/infra/authentication#a-token-that-was-spent). |
+| `lpm release publish` refuses a release of several LPM.dev Registry packages | The job's own OIDC token covers one package. Release each from a job of its own with `--filter`, or set `LPM_TOKEN` and unset the OIDC variable. In GitHub Actions, leave `LPM_OIDC_TOKEN` unset so that LPM CLI asks the runtime for each package. |
 | A Vercel build finds no OIDC token | Turn on **Secure backend access with OIDC federation** under **Settings → Security** in the Vercel project. |
 | Build tool missing | Declare it as a project dependency and use the intended runtime. |
 | Workspace selection is wrong | Preview it with [lpm filter](/docs/packages/workspaces). |

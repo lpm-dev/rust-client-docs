@@ -141,7 +141,9 @@ Use `--oidc` to require a CI identity exchange, unless setup is completing a pen
 lpm setup ci npmrc --oidc
 ```
 
-GitHub Actions needs `permissions: id-token: write`. GitLab.com CI needs `LPM_OIDC_TOKEN` with the `https://lpm.dev` audience. Their jobs get a read token for the LPM.dev account connected to the user who started the job. See [LPM.dev Registry packages](/docs/infra/authentication#lpmdev-registry-packages).
+GitHub Actions needs `permissions: id-token: write`. GitLab.com CI needs `LPM_OIDC_READ_TOKEN`, or else `LPM_OIDC_TOKEN`, with the `https://lpm.dev` audience. Their jobs get a read token for the LPM.dev account connected to the user who started the job. See [LPM.dev Registry packages](/docs/infra/authentication#lpmdev-registry-packages).
+
+The command exchanges `LPM_OIDC_READ_TOKEN` first, ahead of `LPM_OIDC_TOKEN` and the GitHub Actions runtime, so that `LPM_OIDC_TOKEN` stays for [`lpm publish`](/docs/packages/publish). LPM.dev Registry exchanges each token once, so the command is the job's one LPM CLI command that reads with that token. LPM CLI sends `LPM_OIDC_READ_TOKEN` only to `https://lpm.dev` itself; with another registry selected, the command stops before it sends anything. See [GitLab.com CI](/docs/infra/authentication#gitlabcom-ci).
 
 A Vercel build needs LPM CLI 0.91.0 or later and a read policy on lpm.dev. Set `LPM_OIDC_READ_POLICY_ID` to the ID that lpm.dev shows for the policy under **Settings → Tokens**. Without it, the command stops before it sends anything and says to set it. LPM CLI has Vercel re-issue the build's token for the audience `https://lpm.dev`, and sends the new token only to `https://lpm.dev` itself. With `--registry` or `LPM_REGISTRY_URL` set to any other registry, the command stops before it asks Vercel. See [Vercel builds](/docs/infra/authentication#vercel-builds).
 
@@ -300,11 +302,29 @@ lpm setup ci gitlab --env staging
 
 The command prints three items:
 
-1. A GitLab CI job fragment with an `LPM_OIDC_TOKEN` identity token
+1. A GitLab CI job fragment with two identity tokens
 2. An `lpm env oidc allow` command for the numeric project ID
 3. An instruction to configure the returned policy ID as `LPM_OIDC_POLICY_ID`
 
-The identity token uses the `https://lpm.dev` audience. The checked-out `lpm.json` file supplies the vault ID.
+For `lpm setup ci gitlab`, the job fragment is:
+
+```yaml title=".gitlab-ci.yml"
+deploy:
+  id_tokens:
+    # For `lpm env pull --oidc` and `lpm publish`.
+    LPM_OIDC_TOKEN:
+      aud: https://lpm.dev
+    # For reading private @lpm.dev packages and npm firewall checks. LPM.dev
+    # takes each token once, so one LPM command in this job can read with it.
+    LPM_OIDC_READ_TOKEN:
+      aud: https://lpm.dev
+  script:
+    - npm install -g @lpm-registry/cli
+    - lpm env pull --oidc --env=production --output=.env
+    - lpm run deploy
+```
+
+Both identity tokens use the `https://lpm.dev` audience. `LPM_OIDC_TOKEN` pulls the env and publishes. `LPM_OIDC_READ_TOKEN` reads private `@lpm.dev` packages and makes the npm firewall's checks, so a read never spends the token that `lpm publish` needs. One LPM CLI command in the job can read with it. See [GitLab.com CI](/docs/infra/authentication#gitlabcom-ci). The checked-out `lpm.json` file supplies the vault ID.
 
 The command prints output only. It does not create or change `.gitlab-ci.yml`.
 
