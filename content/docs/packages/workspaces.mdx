@@ -82,7 +82,7 @@ lpm run build --filter web
 
 ## Install and change dependencies
 
-At the workspace root, [`lpm install`](/docs/packages/install#workspaces) refreshes the members and the root. Inside a member, a bare install stays local to that member.
+At the workspace root, [`lpm install`](/docs/packages/install#workspaces) refreshes the members and the root. Inside a member, a bare install refreshes that member. Before that, it installs the workspace projects that the member links, as [linked members](#linked-members) describes.
 
 ```bash
 # Refresh the whole workspace from a member
@@ -91,7 +91,7 @@ lpm install --recursive
 # Refresh only the current project
 lpm install --no-recursive
 
-# Refresh selected members and their required local dependencies
+# Refresh selected members and the workspace projects they link
 lpm install --recursive --filter web
 lpm install --recursive --filter-prod web
 
@@ -103,7 +103,7 @@ lpm install typescript --save-dev -w
 lpm uninstall zod --filter web
 ```
 
-Filtered refreshes include the required workspace dependency closure. They exclude unrelated members and the root. `--filter-prod` excludes development edges from that selection.
+Filtered refreshes include the workspace projects that the selected members link, at any depth. They exclude unrelated members. They exclude the root unless a selected member links it. `--filter-prod` excludes development edges from that selection.
 
 `--recursive` refreshes existing manifests. It does not add package arguments to every member.
 
@@ -136,6 +136,36 @@ These specifications remain unchanged under [save policy](/docs/packages/save-po
 A `workspace:` self-reference in production, optional, or peer dependencies fails. A dev-only self-reference is excluded from installation.
 
 Matching local packages can also satisfy compatible ordinary version ranges, including transitive registry dependencies. A nonmatching version requires another candidate.
+
+## Linked members
+
+A workspace member that a project depends on is a link to the member's folder. The link is a symbolic link in the project's `node_modules`, or a junction on Windows.
+
+```text
+apps/web/node_modules/@my-co/shared → packages/shared
+```
+
+When you edit or add a file in the member, the project sees the change at once. You do not have to install again.
+
+A linked member resolves its own dependencies from its own `node_modules`, which its own install creates. For this reason, an install of one project also installs the workspace projects that it links. A workspace project is a member, or the root. See [linked workspace members](/docs/packages/install#linked-workspace-members) for the install order.
+
+- A project links only the members that it declares. Each member links the members that it declares in its own install.
+- The workspace members that a member declares as peers are linked into its own `node_modules` too. A required `workspace:` peer that names no member is skipped with a warning.
+- A registry package that depends on a member, or peers on it, gets the member's folder too. The project and the package load one instance of the member.
+- The root counts as a workspace project when its `package.json` has a `name`. A member that depends on the root links the root's folder.
+- Every [store version](/docs/infra/store#store-versions) links the members that a project declares in this way. The legacy v1 store links the files of a member that a registry package reaches one by one, so a new file in that member needs another install.
+
+The `bin` commands of a linked member get shims in the project's `node_modules/.bin`. Each shim runs the member's script through the project's link, by a relative path. A shim therefore runs the current script, and it continues to work after you move the workspace. If a dependency of the project has a command with the same name, the dependency keeps that command.
+
+A bin that the member's own lifecycle scripts build gets its shim after those scripts run. In a link cycle, the bins that a project of the cycle builds in its own install script get their shims as soon as that project finishes. If a bin is still missing or cannot be used, the install warns once, after the member's scripts, or after the whole cycle:
+
+```text
+workspace member bin <command> from <package>: <reason>
+```
+
+The member's own install runs its lifecycle scripts, as it does for any project. The install of a project that links the member does not list or run them as dependency scripts. A dependency script can read the workspace folders that its dependencies link, but not their secret files. See [workspace folders](/docs/packages/rebuild#workspace-folders).
+
+`lpm.lock` has no package row for a member that a project declares. The importer of the member records the member's own dependencies. See [workspace members in `lpm.lock`](/docs/reference/lockfile-format#workspace-members).
 
 ## Shared lockfile
 

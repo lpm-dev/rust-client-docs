@@ -43,7 +43,7 @@ Commit `lpm.lock`. Current installs use TOML only.
 | Install a Swift dependency from LPM.dev Registry | `lpm install @lpm.dev/owner.swift-pkg` |
 
 At a workspace root, a no-argument install includes all members and the root.
-From a member directory, it applies to that member. See [Workspaces](#workspaces).
+From a member directory, it applies to that member and to the workspace projects that the member links. See [Workspaces](#workspaces).
 
 Dependency scripts require trust or an explicit script policy. Root project scripts have separate rules. See [Lifecycle scripts](#lifecycle-scripts).
 
@@ -137,6 +137,12 @@ Use `--no-frozen-lockfile` for an intentional mutable install in CI.
 Frozen installs reject package arguments, `--force`, a missing lockfile, and changes to the locked project configuration.
 This configuration includes dependency sections, overrides, catalogs, patches, peer rules, and `autoInstallPeers`.
 Frozen installs make these checks even when nothing changed since the last install. A CI job that restores `node_modules` from a cache passes or fails them the same way a fresh clone does.
+
+In a workspace, a frozen install also fails when `lpm.lock` has no importer for a project that the install includes. Examples are a new member, or a member that the installed project links. The install fails before it runs a lifecycle hook:
+
+```text
+workspace importer "packages/new-member" is missing from lpm.lock in frozen mode. Run `lpm install` to update lpm.lock.
+```
 
 An unchanged single-package install answers from a quick up-to-date check, in CI too. With `--json`, it prints `schema_version`, `success`, `up_to_date`, and `duration_ms`, plus `timing` with `--timing`. Workspaces, Swift packages, projects with LPM.dev packages, non-registry dependencies, root lifecycle scripts, policy extensions, install-time source analysis, strict peer dependencies, LPM skills that aren't installed yet, or dependency skill links that do not match the policy answer from the full install, whose output also has `warnings`, `counts`, `peer_conflicts`, `peer_issues`, and `security`.
 
@@ -267,7 +273,7 @@ From a member directory, use `--recursive` to include the owning workspace:
 lpm install --recursive
 ```
 
-Required workspace dependencies run before their consumers. The root runs last.
+A project installs after the workspace projects that it links. The root installs last, unless a member links the root. See [linked workspace members](#linked-workspace-members) for the complete order.
 LPM CLI chooses concurrency automatically. `--workspace-concurrency <N>` overrides `LPM_WORKSPACE_CONCURRENCY` and the automatic choice.
 A value of `1` forces sequential execution.
 
@@ -278,7 +284,7 @@ lpm install --filter web --fail-if-no-match
 lpm install --filter-prod web
 ```
 
-A filtered refresh includes required workspace dependencies and omits unrelated members and the root.
+A filtered refresh includes the workspace projects that the selected members link, at any depth. It omits unrelated members. It omits the root unless a selected member links it.
 From a member directory, add `--recursive` to a filtered refresh.
 
 Add packages to selected manifests:
@@ -297,6 +303,50 @@ See [Workspace filters](/docs/packages/workspaces) for patterns and Git-based se
 
 In an interactive terminal, additions to multiple members require confirmation.
 `--yes`, `--json`, and non-interactive input skip this confirmation.
+
+### Linked workspace members
+
+Each workspace member that a project depends on is a link to the member's folder, as [Workspaces](/docs/packages/workspaces#linked-members) describes. Edits to the member show in the project without another install.
+A linked member resolves its own dependencies from its own `node_modules`, so each linked project needs its own install.
+For this reason, an install of one workspace project first installs the workspace projects that it links, at any depth:
+
+- `lpm install` in a member directory.
+- `lpm install --no-recursive` at the workspace root.
+- `lpm install --filter <EXPR>`, with or without package arguments.
+- The dependency installs that other commands start, such as [`lpm add`](/docs/packages/add) after it delivers a source package.
+
+These earlier installs print no summary of their own. With `--json`, the report describes only the project that you installed. A linked member is not a package of the project, so the counts in the report leave it out.
+
+A recursive install orders its projects by their links:
+
+- A project installs after the workspace projects that it links.
+- A project's lifecycle hooks run after everything that it links is installed, at any depth. This also applies to a replay of a frozen or up-to-date lockfile.
+- A project that links a project with lifecycle scripts waits for those scripts. They can build its `bin` commands or its publish directory.
+- Projects in a link cycle install one at a time, in path order. A project that links a cycle waits for the whole cycle.
+- The root installs last. If a member links the root, the root and its hooks come before that member.
+
+LPM CLI finds a project's links in its manifest. It also reads the rows of the project's `lpm.lock` importer for dependencies that the manifest still declares, such as a member that a registry package depends on. `--omit` drops the links of the dependency types that it leaves out. `--filter-prod` follows production links only.
+
+A member that only a registry package reaches gets its own install after the other installs of the command finish. The next install of a project that reaches the member installs the member first.
+
+In a recursive install, a member that a registry package reaches for the first time, before a lockfile records it, installs after the run. In that first run, a lifecycle hook of a project that loads the member can run before the member installs. Later runs install the member first.
+
+`lpm.lock` files from earlier LPM CLI releases record workspace members as copies. An online install resolves the graph again and prints:
+
+```text
+Lockfile records workspace members as copies; resolving again to link them to their directories.
+```
+
+A frozen or offline install links the members anyway and warns. The warning for one member and for several members:
+
+```text
+lpm.lock records workspace member @acme/shared as a copy, which this install links to its directory instead; run `lpm install` and commit lpm.lock
+lpm.lock records workspace members @acme/shared, @acme/ui as copies, which this install links to their directories instead; run `lpm install` and commit lpm.lock
+```
+
+With `--json`, the warning is in the report's `warnings`. LPM CLI does not record that install as up to date, so the next install runs in full and warns again. Run `lpm install` online, then commit `lpm.lock`.
+
+The first install after you upgrade LPM CLI links the workspace members again once.
 
 ### Shared workspace lockfile
 
@@ -622,6 +672,7 @@ These three flags are mutually exclusive.
 Sandbox support depends on the operating system and available isolation features.
 If required protection is unavailable, execution can fail.
 See [Dependency sandbox behavior](/docs/packages/rebuild#project-secret-files) for platform requirements and permitted file access.
+A dependency script can also read the workspace folders that its dependencies link, but not their secret files. See [Workspace folders](/docs/packages/rebuild#workspace-folders).
 
 ## Security controls
 
