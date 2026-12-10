@@ -153,7 +153,7 @@ A linked member resolves its own dependencies from its own `node_modules`, which
 - The workspace members that a member declares as peers are linked into its own `node_modules` too. A required `workspace:` peer that names no member is skipped with a warning.
 - A registry package that depends on a member, or peers on it, gets the member's folder too. The project and the package load one instance of the member.
 - The root counts as a workspace project when its `package.json` has a `name`. A member that depends on the root links the root's folder.
-- Every [store version](/docs/infra/store#store-versions) links the members that a project declares in this way. The legacy v1 store links the files of a member that a registry package reaches one by one, so a new file in that member needs another install.
+- Every [store version](/docs/infra/store#store-versions) links the members that a project declares in this way. The exception is a member that the project installs as an [injected copy](#injected-copies). The legacy v1 store links the files of a member that a registry package reaches one by one, so a new file in that member needs another install.
 
 The `bin` commands of a linked member get shims in the project's `node_modules/.bin`. Each shim runs the member's script through the project's link, by a relative path. A shim therefore runs the current script, and it continues to work after you move the workspace. If a dependency of the project has a command with the same name, the dependency keeps that command.
 
@@ -166,6 +166,74 @@ workspace member bin <command> from <package>: <reason>
 The member's own install runs its lifecycle scripts, as it does for any project. The install of a project that links the member does not list or run them as dependency scripts. A dependency script can read the workspace folders that its dependencies link, but not their secret files. See [workspace folders](/docs/packages/rebuild#workspace-folders).
 
 `lpm.lock` has no package row for a member that a project declares. The importer of the member records the member's own dependencies. See [workspace members in `lpm.lock`](/docs/reference/lockfile-format#workspace-members).
+
+## Injected copies
+
+An injected copy is a copy of a member's files in the store, which a project installs instead of a link. The project resolves the copy like a registry package, so the copy gets the project's own instances of its peers. Use a copy when a member must load the consumer's version of a peer, such as a UI library that peers on `react`.
+
+To copy one dependency, mark it in the consumer's `package.json`:
+
+```json title="apps/web/package.json"
+{
+  "dependencies": { "@acme/ui": "workspace:*" },
+  "dependenciesMeta": {
+    "@acme/ui": { "injected": true }
+  }
+}
+```
+
+The key in `dependenciesMeta` is the name under which the project declares the dependency.
+
+To copy every workspace dependency of every project, set `injectWorkspacePackages` at the workspace root, in `pnpm-workspace.yaml` or in the root `package.json`:
+
+```yaml title="pnpm-workspace.yaml"
+injectWorkspacePackages: true
+```
+
+```json title="package.json at the workspace root"
+{
+  "lpm": { "injectWorkspacePackages": true }
+}
+```
+
+- LPM CLI reads `injectWorkspacePackages` only at the workspace root. The value in the root `package.json` takes precedence over the value in `pnpm-workspace.yaml`.
+- `"injected": false` does not remove a dependency from `injectWorkspacePackages`.
+- A dependency that the project declares with `link:` is never injected.
+- A required workspace peer can be injected. An optional peer stays a link.
+- A member with a `publishConfig.directory` is copied from that directory after the directory is built. Until then, the project links the member.
+- Under `injectWorkspacePackages`, the members that a copy depends on are copies too, at any depth. Otherwise, they stay links, so the copy and the consumer share one instance of them.
+- The member installs, and runs its own lifecycle scripts, before LPM CLI makes the copy.
+- The legacy v1 store ignores injection and links every member.
+
+An install refreshes a copy when the files of the member change. The next `lpm install` finds an edited, added, or deleted file in the member and copies the member again. An offline install also copies the current files of the member. A project with copies does not use the quickest up-to-date check, because LPM CLI must look at the member's files.
+
+A copy follows the rules of a [`file:` folder copy](/docs/packages/install#local-folders). Links inside the member stay inside the copy, links out of the member stay links to their target, and the names that the store uses for its own records are left out in any letter case. An optional Git or tarball dependency of the member that the install cannot get is skipped with a warning.
+
+`lpm.lock` records a copy as a `directory+` row with the member's dependencies and a full manifest fingerprint. See [workspace members in `lpm.lock`](/docs/reference/lockfile-format#workspace-members).
+
+When a member changes from a link to a copy, `lpm.lock` is out of date. An online install resolves again and prints:
+
+```text
+Lockfile records injected workspace members as links; resolving again to copy them.
+```
+
+A frozen install fails:
+
+```text
+Frozen lockfile mismatch
+  lockfile    lpm.lock
+  hint        lpm.lock records workspace member @acme/ui as a link, but this install copies it (injected); run `lpm install` locally and commit lpm.lock
+```
+
+An offline install fails:
+
+```text
+--offline: lpm.lock records workspace member @acme/ui as a link, but this install copies it (injected). Run `lpm install` online to record the current copies, then retry --offline.
+```
+
+A copy that `lpm.lock` records from an older `package.json` of the member counts the same way. The message then says that `lpm.lock` records a copy made from an older `package.json`.
+
+When a member changes from a copy to a link, an online install resolves again. A frozen or offline install links the member, warns, and is not recorded as up to date, as for a [lockfile from an earlier release](/docs/packages/install#linked-workspace-members). In each case, run `lpm install` online and commit `lpm.lock`.
 
 ## Shared lockfile
 
