@@ -377,14 +377,26 @@ A `file:`, `link:`, Git, GitHub or tarball-URL dependency that can't be read, re
 ```json title="package.json"
 {
   "dependencies": {
-    "shared": "file:../shared"
+    "shared": "file:../shared",
+    "tool": "link:../tool"
   }
 }
 ```
 
+| Specification | What the project gets | Dependencies of the folder | After an edit in the folder |
+| --- | --- | --- | --- |
+| `file:<folder>` | A copy of the folder in the store | Resolved in the project's graph | The next install refreshes the copy |
+| `link:<folder>` | A link to the folder itself | Come from the folder's own `node_modules` | The project sees the edit at once |
+
+A change from `file:` to `link:`, or the reverse, makes `lpm.lock` out of date. A link and a copy of one folder are separate packages.
+
+#### `file:` folders
+
 A `file:` dependency on a folder installs a copy of the folder in the store. LPM CLI resolves the copy's dependencies in the project's graph.
 
-The next install refreshes the copy when a file in the folder changes, also offline. An edited, added, or deleted file counts. LPM CLI also looks at the local folders that the folder depends on, three levels deep. A project with such a copy does not use the quickest up-to-date check.
+The next install refreshes the copy when a file in the folder changes, also offline. An edited, added, or deleted file counts. LPM CLI also looks at the `file:` folders that the folder depends on, three levels deep. A project with such a copy does not use the quickest up-to-date check.
+
+A copy can load the workspace members that it depends on, through `workspace:` or through a local path to a member's folder. The copy's store entry links each of these members to its folder. If the project installs that member as an [injected copy](/docs/packages/workspaces#injected-copies), the `file:` copy gets the project's copy instead, so both load one instance. The project gets no link to a member that it does not declare.
 
 A copy holds the files of the folder, with these rules:
 
@@ -402,6 +414,69 @@ The folder's own optional dependencies follow the rules for the project's own:
 - An optional Git dependency that cannot be fetched is skipped with a warning.
 - An optional dependency that a copy cannot hold, such as a tarball URL or a `file:` folder that does not exist, is left out with a warning.
 - A required dependency of either kind fails the install.
+
+#### `link:` folders
+
+A `link:` dependency links the folder itself. Under the default store, edits and new files in the folder show in the project at once. The legacy v1 store links the folder's files one by one.
+
+The folder resolves its own dependencies and peers from its own `node_modules`. The project's install does not install or check them. Run `lpm install` in the folder first. The install warns when Node cannot find a required dependency of the folder in the `node_modules` of the folder or of a folder above it. It counts optional dependencies too when neither the folder nor a folder above it has a `node_modules`:
+
+```text
+link: dependency 'tool' at /path/to/tool declares dependencies no node_modules at or above it holds (chalk, semver); a linked folder runs with its own, so run `lpm install` in /path/to/tool
+```
+
+The project's install does not run the folder's lifecycle scripts or ask about them, and [`lpm approve-scripts`](/docs/packages/approve-scripts) does not list them. The `bin` commands of the folder run the folder's own files.
+
+A folder without a `package.json` links under the dependency name, at version `0.0.0`. A `package.json` without a `name` also links under the dependency name.
+
+A folder that does not exist yet is linked anyway. The link resolves when the folder exists. The install warns:
+
+```text
+link: dependency 'tool' points at /path/to/tool, which does not exist; it is linked anyway and resolves once the folder is there
+```
+
+The legacy v1 store must read the folder's files. It leaves out an optional `link:` dependency whose folder is missing, and one that `--omit` leaves out. This applies to a fresh install, to a replay of `lpm.lock`, and to a `link:` that a copied `file:` folder declares. For the project's own optional dependency, a fresh install warns:
+
+```text
+WARN skipping unavailable optional link dependency dependency=tool path=/path/to/tool error=No such file or directory
+```
+
+A missing folder of a required `link:` dependency stops the install. A fresh install of the project's own dependency fails with `package_json`:
+
+```text
+dep 'tool' uses link: specifier '../tool' but the resolved path (/path/to/tool) is unreadable: No such file or directory
+```
+
+A replay of `lpm.lock`, and a `link:` that a copied `file:` folder declares, fail with `dependency_source`:
+
+```text
+store v1 links a folder's files, so it can't link `link:` dependency 'tool' before its folder /path/to/tool exists; create the folder, or install with the default store
+```
+
+[`lpm doctor`](/docs/infra/doctor#project-state) reports a missing folder as `local_source_link_missing`. A `link:` path to a file, a path through a file, or a loop of links fails the install with `dependency_source`.
+
+`lpm.lock` records a `link:` folder as a bare row: its source, name, version, and manifest fingerprint, without dependencies. A change to the folder's own dependencies leaves `lpm.lock` current. A new name or version does not. See [`link:` folders in `lpm.lock`](/docs/reference/lockfile-format#link-folders).
+
+Earlier LPM CLI releases recorded the dependencies of a `link:` folder, as for a copy. An online install resolves again and prints:
+
+```text
+Lockfile records `link:` dependencies as copies; resolving again to link them to their directories.
+```
+
+A frozen or offline install links the folder, warns, and is not recorded as up to date:
+
+```text
+lpm.lock records `link:` dependency tool as a copy, which this install links to its directory instead; run `lpm install` and commit lpm.lock
+`link:` dependency tool now runs with its folder's own dependencies: run `lpm install` in /path/to/tool if its node_modules doesn't hold them
+```
+
+The replay leaves out the rows that only the folder's recorded dependencies reach, including nested `link:` rows. The warning names only the `link:` dependencies that the project declares.
+
+A lockfile that recorded a `link:` folder before the folder had a `package.json` is out of date in the same way. Run `lpm install` online and commit `lpm.lock`.
+
+A dependency script can read a `link:` folder only when the project declares it and the script runs under an approval. Other rules apply too. See [`link:` folders in the sandbox](/docs/packages/rebuild#link-folders).
+
+#### Workspace members
 
 A `workspace:` dependency links the member's folder instead of copying it, unless the project marks it as an [injected copy](/docs/packages/workspaces#injected-copies). See [linked workspace members](#linked-workspace-members).
 
