@@ -43,7 +43,7 @@ Commit `lpm.lock`. Current installs use TOML only.
 | Install a Swift dependency from LPM.dev Registry | `lpm install @lpm.dev/owner.swift-pkg` |
 
 At a workspace root, a no-argument install includes all members and the root.
-From a member directory, it applies to that member. See [Workspaces](#workspaces).
+From a member directory, it applies to that member and to the workspace projects that the member links. See [Workspaces](#workspaces).
 
 Dependency scripts require trust or an explicit script policy. Root project scripts have separate rules. See [Lifecycle scripts](#lifecycle-scripts).
 
@@ -137,6 +137,12 @@ Use `--no-frozen-lockfile` for an intentional mutable install in CI.
 Frozen installs reject package arguments, `--force`, a missing lockfile, and changes to the locked project configuration.
 This configuration includes dependency sections, overrides, catalogs, patches, peer rules, and `autoInstallPeers`.
 Frozen installs make these checks even when nothing changed since the last install. A CI job that restores `node_modules` from a cache passes or fails them the same way a fresh clone does.
+
+In a workspace, a frozen install also fails when `lpm.lock` has no importer for a project that the install includes. Examples are a new member, or a member that the installed project links. The install fails before it runs a lifecycle hook:
+
+```text
+workspace importer "packages/new-member" is missing from lpm.lock in frozen mode. Run `lpm install` to update lpm.lock.
+```
 
 An unchanged single-package install answers from a quick up-to-date check, in CI too. With `--json`, it prints `schema_version`, `success`, `up_to_date`, and `duration_ms`, plus `timing` with `--timing`. Workspaces, Swift packages, projects with LPM.dev packages, non-registry dependencies, root lifecycle scripts, policy extensions, install-time source analysis, strict peer dependencies, LPM skills that aren't installed yet, or dependency skill links that do not match the policy answer from the full install, whose output also has `warnings`, `counts`, `peer_conflicts`, `peer_issues`, and `security`.
 
@@ -267,7 +273,7 @@ From a member directory, use `--recursive` to include the owning workspace:
 lpm install --recursive
 ```
 
-Required workspace dependencies run before their consumers. The root runs last.
+A project installs after the workspace projects that it links. The root installs last, unless a member links the root. See [linked workspace members](#linked-workspace-members) for the complete order.
 LPM CLI chooses concurrency automatically. `--workspace-concurrency <N>` overrides `LPM_WORKSPACE_CONCURRENCY` and the automatic choice.
 A value of `1` forces sequential execution.
 
@@ -278,7 +284,7 @@ lpm install --filter web --fail-if-no-match
 lpm install --filter-prod web
 ```
 
-A filtered refresh includes required workspace dependencies and omits unrelated members and the root.
+A filtered refresh includes the workspace projects that the selected members link, at any depth. It omits unrelated members. It omits the root unless a selected member links it.
 From a member directory, add `--recursive` to a filtered refresh.
 
 Add packages to selected manifests:
@@ -297,6 +303,50 @@ See [Workspace filters](/docs/packages/workspaces) for patterns and Git-based se
 
 In an interactive terminal, additions to multiple members require confirmation.
 `--yes`, `--json`, and non-interactive input skip this confirmation.
+
+### Linked workspace members
+
+Each workspace member that a project depends on is a link to the member's folder, as [Workspaces](/docs/packages/workspaces#linked-members) describes. Edits to the member show in the project without another install. To install a member as a copy instead, see [injected copies](/docs/packages/workspaces#injected-copies).
+A linked member resolves its own dependencies from its own `node_modules`, so each linked project needs its own install.
+For this reason, an install of one workspace project first installs the workspace projects that it links, at any depth:
+
+- `lpm install` in a member directory.
+- `lpm install --no-recursive` at the workspace root.
+- `lpm install --filter <EXPR>`, with or without package arguments.
+- The dependency installs that other commands start, such as [`lpm add`](/docs/packages/add) after it delivers a source package.
+
+These earlier installs print no summary of their own. With `--json`, the report describes only the project that you installed. A linked member is not a package of the project, so the counts in the report leave it out.
+
+A recursive install orders its projects by their links:
+
+- A project installs after the workspace projects that it links.
+- A project's lifecycle hooks run after everything that it links is installed, at any depth. This also applies to a replay of a frozen or up-to-date lockfile.
+- A project that links a project with lifecycle scripts waits for those scripts. They can build its `bin` commands or its publish directory.
+- Projects in a link cycle install one at a time, in path order. A project that links a cycle waits for the whole cycle.
+- The root installs last. If a member links the root, the root and its hooks come before that member.
+
+LPM CLI finds a project's links in its manifest. It also reads the rows of the project's `lpm.lock` importer for dependencies that the manifest still declares, such as a member that a registry package depends on. `--omit` drops the links of the dependency types that it leaves out. `--filter-prod` follows production links only.
+
+A member that only a registry package reaches gets its own install after the other installs of the command finish. The next install of a project that reaches the member installs the member first.
+
+In a recursive install, a member that a registry package reaches for the first time, before a lockfile records it, installs after the run. In that first run, a lifecycle hook of a project that loads the member can run before the member installs. Later runs install the member first.
+
+`lpm.lock` files from earlier LPM CLI releases record workspace members as copies. An online install resolves the graph again and prints:
+
+```text
+Lockfile records workspace members as copies; resolving again to link them to their directories.
+```
+
+A frozen or offline install links the members anyway and warns. The warning for one member and for several members:
+
+```text
+lpm.lock records workspace member @acme/shared as a copy, which this install links to its directory instead; run `lpm install` and commit lpm.lock
+lpm.lock records workspace members @acme/shared, @acme/ui as copies, which this install links to their directories instead; run `lpm install` and commit lpm.lock
+```
+
+With `--json`, the warning is in the report's `warnings`. LPM CLI does not record that install as up to date, so the next install runs in full and warns again. Run `lpm install` online, then commit `lpm.lock`.
+
+The first install after you upgrade LPM CLI links the workspace members again once.
 
 ### Shared workspace lockfile
 
@@ -321,6 +371,114 @@ Packages with the same name and version can still refer to different sources.
 Declare source dependencies in `package.json`, then run `lpm install`. Explicit package arguments support `workspace:`. Alias, Git, local-path, tarball and catalog version tokens are rejected, and so are two arguments that ask for one package at different versions. Each exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error.
 
 A `file:`, `link:`, Git, GitHub or tarball-URL dependency that can't be read, resolved or used fails the install with `dependency_source`. A refusal from GitHub keeps its HTTP status as `http`. Errors show a dependency's URL without its user name, password or query.
+
+### Local folders
+
+```json title="package.json"
+{
+  "dependencies": {
+    "shared": "file:../shared",
+    "tool": "link:../tool"
+  }
+}
+```
+
+| Specification | What the project gets | Dependencies of the folder | After an edit in the folder |
+| --- | --- | --- | --- |
+| `file:<folder>` | A copy of the folder in the store | Resolved in the project's graph | The next install refreshes the copy |
+| `link:<folder>` | A link to the folder itself | Come from the folder's own `node_modules` | The project sees the edit at once |
+
+A change from `file:` to `link:`, or the reverse, makes `lpm.lock` out of date. A link and a copy of one folder are separate packages.
+
+#### `file:` folders
+
+A `file:` dependency on a folder installs a copy of the folder in the store. LPM CLI resolves the copy's dependencies in the project's graph.
+
+The next install refreshes the copy when a file in the folder changes, also offline. An edited, added, or deleted file counts. LPM CLI also looks at the `file:` folders that the folder depends on, three levels deep. A project with such a copy does not use the quickest up-to-date check.
+
+A copy can load the workspace members that it depends on, through `workspace:` or through a local path to a member's folder. The copy's store entry links each of these members to its folder. If the project installs that member as an [injected copy](/docs/packages/workspaces#injected-copies), the `file:` copy gets the project's copy instead, so both load one instance. The project gets no link to a member that it does not declare.
+
+A copy holds the files of the folder, with these rules:
+
+- `node_modules`, `.git`, `.gitignore`, `.gitattributes`, `.lpm`, and `lpm.lock` are left out at any depth.
+- At the top of the folder, the names that the store uses for its own records are left out in any letter case. Examples are `.integrity` and `.lpm-security.json`.
+- A symbolic link to a file inside the folder becomes a copy of that file.
+- A symbolic link to a directory inside the folder becomes a relative link to the copy of that directory. On Windows without the right to create symbolic links, it becomes a junction to that directory in the source folder.
+- A link that points out of the folder, or to nothing, stays a link to the same place. The copy never reads a file outside the folder.
+- On macOS and Linux, if an entry changes into a link while the copy runs, the copy fails. It does not read through the link.
+
+A link that points out of the folder counts by where it points. An edit to the file behind that link does not refresh the copy.
+
+The folder's own optional dependencies follow the rules for the project's own:
+
+- An optional Git dependency that cannot be fetched is skipped with a warning.
+- An optional dependency that a copy cannot hold, such as a tarball URL or a `file:` folder that does not exist, is left out with a warning.
+- A required dependency of either kind fails the install.
+
+#### `link:` folders
+
+A `link:` dependency links the folder itself. Under the default store, edits and new files in the folder show in the project at once. The legacy v1 store links the folder's files one by one.
+
+The folder resolves its own dependencies and peers from its own `node_modules`. The project's install does not install or check them. Run `lpm install` in the folder first. The install warns when Node cannot find a required dependency of the folder in the `node_modules` of the folder or of a folder above it. It counts optional dependencies too when neither the folder nor a folder above it has a `node_modules`:
+
+```text
+link: dependency 'tool' at /path/to/tool declares dependencies no node_modules at or above it holds (chalk, semver); a linked folder runs with its own, so run `lpm install` in /path/to/tool
+```
+
+The project's install does not run the folder's lifecycle scripts or ask about them, and [`lpm approve-scripts`](/docs/packages/approve-scripts) does not list them. The `bin` commands of the folder run the folder's own files.
+
+A folder without a `package.json` links under the dependency name, at version `0.0.0`. A `package.json` without a `name` also links under the dependency name.
+
+A folder that does not exist yet is linked anyway. The link resolves when the folder exists. The install warns:
+
+```text
+link: dependency 'tool' points at /path/to/tool, which does not exist; it is linked anyway and resolves once the folder is there
+```
+
+The legacy v1 store must read the folder's files. It leaves out an optional `link:` dependency whose folder is missing, and one that `--omit` leaves out. This applies to a fresh install, to a replay of `lpm.lock`, and to a `link:` that a copied `file:` folder declares. For the project's own optional dependency, a fresh install warns:
+
+```text
+WARN skipping unavailable optional link dependency dependency=tool path=/path/to/tool error=No such file or directory
+```
+
+A missing folder of a required `link:` dependency stops the install. A fresh install of the project's own dependency fails with `package_json`:
+
+```text
+dep 'tool' uses link: specifier '../tool' but the resolved path (/path/to/tool) is unreadable: No such file or directory
+```
+
+A replay of `lpm.lock`, and a `link:` that a copied `file:` folder declares, fail with `dependency_source`:
+
+```text
+store v1 links a folder's files, so it can't link `link:` dependency 'tool' before its folder /path/to/tool exists; create the folder, or install with the default store
+```
+
+[`lpm doctor`](/docs/infra/doctor#project-state) reports a missing folder as `local_source_link_missing`. A `link:` path to a file, a path through a file, or a loop of links fails the install with `dependency_source`.
+
+`lpm.lock` records a `link:` folder as a bare row: its source, name, version, and manifest fingerprint, without dependencies. A change to the folder's own dependencies leaves `lpm.lock` current. A new name or version does not. See [`link:` folders in `lpm.lock`](/docs/reference/lockfile-format#link-folders).
+
+Earlier LPM CLI releases recorded the dependencies of a `link:` folder, as for a copy. An online install resolves again and prints:
+
+```text
+Lockfile records `link:` dependencies as copies; resolving again to link them to their directories.
+```
+
+A frozen or offline install links the folder, warns, and is not recorded as up to date:
+
+```text
+lpm.lock records `link:` dependency tool as a copy, which this install links to its directory instead; run `lpm install` and commit lpm.lock
+`link:` dependency tool now runs with its folder's own dependencies: run `lpm install` in /path/to/tool if its node_modules doesn't hold them
+```
+
+The replay leaves out the rows that only the folder's recorded dependencies reach, including nested `link:` rows. The warning names only the `link:` dependencies that the project declares.
+
+A lockfile that recorded a `link:` folder before the folder had a `package.json` is out of date in the same way. Run `lpm install` online and commit `lpm.lock`.
+
+A dependency script can read a `link:` folder only when the project declares it and the script runs under an approval. Other rules apply too. See [`link:` folders in the sandbox](/docs/packages/rebuild#link-folders).
+
+#### Workspace members
+
+A `workspace:` dependency links the member's folder instead of copying it, unless the project marks it as an [injected copy](/docs/packages/workspaces#injected-copies). See [linked workspace members](#linked-workspace-members).
 
 ### Local package archives
 
@@ -622,6 +780,7 @@ These three flags are mutually exclusive.
 Sandbox support depends on the operating system and available isolation features.
 If required protection is unavailable, execution can fail.
 See [Dependency sandbox behavior](/docs/packages/rebuild#project-secret-files) for platform requirements and permitted file access.
+A dependency script can also read the workspace folders that its dependencies link, but not their secret files. See [Workspace folders](/docs/packages/rebuild#workspace-folders).
 
 ## Security controls
 
@@ -885,6 +1044,7 @@ A failed install reports an [`error_code`](/docs/reference/exit-codes#error-code
 | `network` | A request failed on the network. While resolving, the message names the dependency that needed it, as in `react-dom@^18 (required by ui-kit@2.1.0)`. |
 | `swift` | Swift Package Manager or Xcode couldn't be set up, or a `swift` or `xcodebuild` run failed. |
 | `pool_attribution_unconfirmed` | The install finished and kept its changes, but LPM.dev Registry didn't confirm its [Pool report](#pool-install-reports). |
+| `injected_copy_refresh` | The install, or `lpm ci`, finished, but a script that [`syncInjectedDepsAfterScripts`](/docs/dev/run#refresh-injected-copies-after-a-script) lists ran inside it, and LPM CLI failed to refresh the injected copies in a project that the install did not install. |
 
 A registry request that fails while resolving keeps its own code, such as `auth_required` or `rate_limited`, rather than `resolution_failed`.
 

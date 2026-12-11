@@ -219,6 +219,8 @@ The key also includes the selected dependency tools and their live helper files.
 
 Packages with a nested dependency of the same name bypass artifact reuse. Their dependency links remain intact during rebuild.
 
+A package whose dependencies link a [workspace folder](#workspace-folders) also bypasses artifact reuse. The folder holds live files that no cache key covers.
+
 A changed key invalidates the local native build state. Before a replacement native build, LPM CLI restores pristine package contents.
 
 Corrupt or incomplete artifacts count as misses. `--force` bypasses artifact lookup and replaces the eligible artifact after a successful build.
@@ -260,7 +262,7 @@ A clean diagnostic run does not prove that a strict sandbox run will succeed.
 
 The project's `.lpm/` directory holds LPM CLI's own state, such as certificates, env sync state, tunnel captures, and recovery backups.
 Its package directories, `.lpm/wrappers/` and `.lpm/hoisted/nested/`, hold installed packages of the isolated and hoisted layouts. Sandboxed scripts can read them, and a script can write only its own package's directory there, not another package's. With the default `readProject: "narrow"`, those are also the only parts of `.lpm/` that scripts can read.
-A `package.json > lpm.scripts.sandboxWriteDirs` entry inside `.lpm` or above the project is rejected. On Linux, scripts don't run when a directory they can write, or a mount below one, shows `.lpm`, the LPM home or the repository's git directory (a worktree's common one included) under another path, as a bind mount can, or when the mount table can't be read to check that. An NFS mount counts by the server directory its source names, so a bind of a directory in that state, or a mount of the same server with other options, is refused too.
+A `package.json > lpm.scripts.sandboxWriteDirs` entry inside `.lpm` or above the project is rejected, and so is an entry that is inside the LPM home or holds it. On Linux, scripts don't run when a directory they can write, or a mount below one, shows `.lpm`, the LPM home or the repository's git directory (a worktree's common one included) under another path, as a bind mount can, or when the mount table can't be read to check that. An NFS mount counts by the server directory its source names, so a bind of a directory in that state, or a mount of the same server with other options, is refused too.
 Scripts can write `~/.cache`, `~/.npm`, and `~/.node-gyp`, so a project inside one of them can't run dependency scripts in the sandbox: LPM CLI refuses them until you move the project.
 For the same reason, scripts don't run in the sandbox while `LPM_HOME` is inside `~/.cache`, `~/.node-gyp`, `~/.npm`, or `~/.nvm/versions`. The LPM home holds the package store, the local certificate authority's key, and credentials kept in files. LPM CLI refuses the scripts until you move `LPM_HOME`, and [`lpm doctor`](/docs/infra/doctor) reports `sandbox_lpm_home_reachable`.
 
@@ -321,6 +323,73 @@ Changed read grants and `sandboxWriteDirs` require renewed authorization. Writab
 On Linux, protection of otherwise-readable secret files can require a namespace overlay. If that protection is unavailable, execution fails.
 
 Linux and Windows inspect existing secret files before execution. This protection cannot cover a new secret created inside an already-readable directory afterward.
+
+### Workspace folders
+
+A dependency can link the folder of a workspace member, or of the workspace root, as [linked members](/docs/packages/workspaces#linked-members) describes. A script can read and list the files of the workspace folders that its package's dependencies link. The script can read everything in these folders, with these exceptions:
+
+- The secret files and directories that LPM CLI knows by name, at any depth and in any letter case. Examples are `.env`, `.env.local`, `.npmrc`, `.netrc`, `.ssh`, `.aws`, `secrets`, and files that end in `.pem` or `.key`.
+- Each `.git` directory or file, and each `.lpm` directory.
+- The build caches `.turbo`, `.next`, `.nuxt`, `.svelte-kit`, and `.pnpm-store` at any depth.
+- The build caches `target`, `coverage`, `.cache`, and `.yarn` at the top of the folder. Deeper directories with these names stay readable, such as `src/coverage`.
+- Workspace projects that are inside the folder. A linked root does not open the members inside it.
+
+The registry packages and workspace folders that the folder's own install linked into its `node_modules` stay readable. A `link:` folder that this install linked is readable only by the rules of [`link:` folders](#link-folders). Files that the script can read for another reason also stay readable inside a workspace folder, such as its own project, its package directory, and a file that a `sandboxReadAllow` entry names.
+
+On macOS, the sandbox withholds these names by the shape of their paths. A secret file that someone creates after the check is still withheld.
+On Linux and Windows, LPM CLI checks each folder again before each script starts. If the check cannot finish a part of a folder, that part is withheld and the script still runs. This occurs for an unreadable directory, for a tree deeper than 64 levels, and after 200,000 entries in one folder.
+
+LPM CLI never gives a script a workspace folder that holds your home directory.
+
+### `link:` folders
+
+A dependency can also lead to a [`link:` folder](/docs/packages/install#link-folders). A script reads a `link:` folder by the rules of [workspace folders](#workspace-folders), and only when all of these conditions are true:
+
+- A project of the workspace declares the `link:` dependency itself, directly or through `catalog:`. A `link:` that only a copied folder declares gives no access.
+- The script runs under an explicit approval. A script that runs on its green label alone reads no `link:` folder.
+- The folder is not, and does not hold, the project, the workspace root, your home directory, or the LPM home. The folder is not inside the LPM home.
+
+These rules apply however the script reaches the folder: through its package's dependencies, or through the install of another folder that the script reads.
+
+LPM CLI compares these places by folder identity, not by the text of a path. Another spelling of the same folder does not get past the check, such as a symbolic link, a bind mount, the macOS `/System/Volumes/Data` prefix, or a `subst` drive on Windows. If LPM CLI cannot read where a folder is, the script cannot read the folder.
+
+Inside the project tree, which is the workspace root or a project outside a workspace, LPM CLI checks the folder's path below the root of the tree. A folder that is, or is inside, a secret directory, a `.git`, or a `.lpm` is withheld. A dot-folder that is not secret stays readable, such as `.yalc`. A workspace member is checked only below its own folder.
+
+Outside the project tree, the folder must also meet these conditions:
+
+- It holds a `package.json`.
+- It is not inside a folder whose name starts with a dot below your home directory, and not inside `~/Library` or `~/AppData`.
+- It is not inside a secret directory, a `.git`, or a `.lpm`, below the folder that it shares with the project tree.
+
+A checkout can itself be in such a place, such as an agent worktree under `~/.t3` or a folder in iCloud Drive. Then a script can still read the sibling folders inside that checkout, two or more levels below your home directory. LPM CLI checks the folder's path below the folder that the two share. If LPM CLI does not know your home directory, a script reads no folder outside the project tree.
+
+When a script runs, LPM CLI names each `link:` folder that the script cannot read, once, with the reason. A package whose build LPM CLI skips, because of its build marker or the build cache, reports nothing.
+
+```text
+lifecycle scripts can't read the linked folder /path/to/tool: outside the project and has no package.json
+```
+
+With `--json`, `lpm rebuild` prints no line. It lists the folders in `withheld_links`:
+
+```json
+{
+  "withheld_links": [
+    { "folder": "/path/to/tool", "reason": "outside the project and has no package.json" }
+  ]
+}
+```
+
+| Reason | Cause |
+| --- | --- |
+| `not declared by the project` | No project of the workspace declares the `link:` dependency. |
+| `it is, or holds, the project, the home directory or LPM's own directory` | The folder is, or holds, the project, the workspace root, your home directory, or the LPM home. |
+| `inside LPM's own directory` | The folder is inside the LPM home. |
+| `the script runs without an approval` | The script runs on its green label alone. |
+| `where it lives can't be checked` | LPM CLI cannot read the identity of the folder or of the project tree. |
+| `inside the project in a folder that holds secrets` | Inside the project tree, the folder is in a secret directory, a `.git`, or a `.lpm`. |
+| `outside the project, and the home directory is unknown` | LPM CLI does not know your home directory. |
+| `outside the project and in a protected place` | Outside the project tree, the folder is in a dot-folder below your home directory, in `~/Library` or `~/AppData`, or in a secret directory. |
+| `outside the project and has no package.json` | Outside the project tree, the folder has no `package.json`. |
 
 ### Timeouts, cancellation, and child processes
 
