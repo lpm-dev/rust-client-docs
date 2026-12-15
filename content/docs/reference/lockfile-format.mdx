@@ -140,6 +140,7 @@ Standalone files use `[[packages]]`. Workspace files use the same fields under `
 | `dependencies` | String array | Dependency-local names and selected versions or source IDs. |
 | `dependency-targets` | Table | Exact target instance for each dependency-local name. |
 | `alias-dependencies` | Array of string pairs | Local dependency name and canonical target name. |
+| `optional-dependencies` | String array | The dependency-local names that the package declares in `optionalDependencies`, sorted. In schema 15, every entry with optional dependencies has this field. In schema 14, only the entries resolved since the file reached schema 14 have it. A schema 14 entry without it does not say which of its dependencies are optional. |
 | `peer-edges` | Table array | Resolved peer identities. |
 | `peer-targets` | Table | Exact target instance for each peer-local name. |
 | `os` | String array | Operating-system restrictions. |
@@ -341,21 +342,26 @@ Review source changes, integrity changes, new dependencies, and publication evid
 ## Schema upgrades and recovery
 
 `lockfile-version` identifies the file schema, rather than the CLI release. Older clients reject unsupported newer schemas.
-LPM CLI 0.90.0 and earlier releases reject schemas 14 and 15. A build that writes schema 14 rejects schema 15. It also rejects a schema 14 workspace file that marks an optional peer edge. Before you commit a schema 14 or 15 file, update LPM CLI in every place that reads the lockfile. This includes each machine and each CI job.
+LPM CLI 0.90.0 and earlier releases reject schemas 14 and 15. A build that writes schema 14 rejects schema 15. It also rejects a schema 14 workspace file that marks an optional peer edge or lists the optional dependencies of an entry. Before you commit a schema 14 or 15 file, update LPM CLI in every place that reads the lockfile. This includes each machine and each CI job.
 
-Schema 15 records which peer edges of each entry are [optional](#dependency-and-peer-targets). Older files never recorded this. So when an install rewrites a schema 13 or 14 file that has peer edges, it writes schema 14 at most. The file stays at schema 14 until LPM CLI resolves again the packages that declare these edges.
+Schema 15 records which peer edges and which dependencies of each entry are optional. Older files never recorded this. So when an install rewrites a schema 13 or 14 file that has dependency or peer edges, it writes schema 14 at most. The file stays at schema 14 until LPM CLI resolves again the packages that declare these edges.
 
-In a schema 14 file, only the entries that LPM CLI resolved again mark their optional edges. So a frozen install sets up the same packages as the install that wrote the file. The peer edges of the other entries count as required. These installs record the missing flags:
+In a schema 14 file, only the entries that LPM CLI resolved again mark their optional edges. So a frozen install sets up the same packages as the install that wrote the file. The other entries keep the earlier meaning:
+
+- Their peer edges count as required.
+- If such an entry is optional but a required edge keeps it, the entry keeps all of its dependencies.
+
+These installs record the missing flags:
 
 - An install after a dependency change that resolves the graph again records every edge.
 - `lpm install --force` records every edge.
-- `lpm install <pkg>` can add a package and keep the other entries. It then reads the flag of each kept entry from the manifest of that entry.
+- `lpm install <pkg>` can add a package and keep the other entries. It then reads the optional peer edges and the optional dependencies of each kept entry from the manifest of that entry.
 
-In a workspace, the file moves to schema 15 when no importer keeps entries with peer edges from the older file.
+In a workspace, the file moves to schema 15 when no importer keeps entries with dependency or peer edges from the older file. Until then, each project keeps the entries that it was resolved with. An install of another project can record the optional dependencies of a shared package. A project that LPM CLI did not resolve again still uses the older entry. With `--omit=optional`, that project can still install those optional dependencies.
 
-A file without peer edges moves to schema 15 with the next online install. A workspace entry has the same content address in schemas 14 and 15. An entry without an optional peer edge has the same content address in schema 13 too.
+A file without dependency or peer edges moves to schema 15 with the next online install. A workspace entry has the same content address in schemas 14 and 15. An entry without an optional edge has the same content address in schema 13 too.
 
-If the `libc` restriction of a Linux native row is still unconfirmed, a resolution writes schema 13. Schema 13 records no optional edges either. When the registry confirms the row, the file moves to schema 14. The next resolution, such as `lpm install --force`, then records the edges.
+If the `libc` restriction of a Linux native row is still unconfirmed, a resolution writes schema 13. Schema 13 records no optional edges either. So a frozen or offline install of this file with `--omit=optional` can keep optional packages that the install that wrote it left out. When the registry confirms the row, the file moves to schema 14. The next resolution, such as `lpm install --force`, then records the edges.
 
 Frozen and offline installs require schema 13 or later. Schema 13 is the first schema that records the exact-instance graph. These installs accept a schema 13 file and do not rewrite it. See [Schema 13 lockfiles](#schema-13-lockfiles).
 
