@@ -120,8 +120,11 @@ The cache key is a SHA-256 hash of:
 - Supported lockfiles in the project root
 - The workspace-root configuration and lockfiles during workspace task runs
 - The task identity of each reachable `^task` dependency
+- The version of the cache format
 
 A changed input produces a different cache key. A matching key permits reuse after the cached result passes validation.
+
+An LPM CLI release that stores entries in a new way changes the version of the cache format. After you upgrade to such a release, the first run of each task finds no local or remote entry, so the task runs and stores a new entry. LPM CLI 0.91.0 is such a release: it compresses task archives with zstd instead of gzip.
 
 Use `cacheEnv` to select inherited variables that affect a task:
 
@@ -165,7 +168,7 @@ Settings outside the workspace are not part of the key, for example a global mis
 
 Without `cacheEnv`, the key includes every inherited variable, such as `HOME`, so no other machine produces it. With the remote cache enabled, LPM CLI warns once per command about such a task.
 
-The variables that name the directory you ran the command from, `INIT_CWD`, `PWD`, and `OLDPWD`, are not part of the key. If a task's output depends on one of them, list it in `cacheEnv`.
+The variables that name the directory you ran the command from, `INIT_CWD`, `PWD`, and `OLDPWD`, are not part of the key. If a task's output depends on one of them, list it in `cacheEnv`. Neither is `LPM_PERSONAL_OVERRIDES_MARKER`, which LPM CLI gives a cached task so that an `lpm` it starts can report the [personal overrides](/docs/dev/env#personal-overrides) it reads.
 
 If a task's outputs contain the absolute project path, set `cachePortable` to `false`. The key then includes the checkout path and the directory that the command runs from, so only that checkout reuses the task's entries:
 
@@ -228,7 +231,7 @@ With `LPM_HOME` set, the cache is under `$LPM_HOME/cache/tasks/`.
     meta.json       ← timing, command, key, output count
     stdout.log      ← captured stdout for replay
     stderr.log      ← captured stderr for replay
-    outputs.tar.gz  ← archived output files
+    outputs.tar.zst ← archived output files, compressed with zstd
 ```
 
 On hit:
@@ -361,6 +364,7 @@ Changes during a run schedule a later run. Watch mode bypasses the task cache.
 
 The watch scope includes each scheduled task's inputs and excludes declared outputs, `.git`, `node_modules`, and `.lpm`.
 An operating system rescan request can trigger an extra run, even without a matching input path.
+Watch mode doesn't follow symbolic links to directories. A change counts at its real path, so a linked folder outside the project isn't watched. On Linux, a directory that LPM CLI can't read isn't watched either.
 
 On macOS, LPM CLI also checks watched file metadata to recover missed change notifications.
 Checks normally run once per second. Large input trees use a longer interval to limit background work.
