@@ -1,0 +1,221 @@
+---
+title: Integrations
+description: "Use Vercel Remote Cache, the GitHub Actions cache, and Socket.dev with LPM CLI, with or without LPM.dev services."
+---
+
+LPM CLI works with services from other companies. You choose the service that keeps your task results and the services that check your packages. LPM CLI does not make you use the LPM.dev remote cache or LPM Firewall. Both stay off until you turn them on.
+
+| Service | What it does | What it needs | How to turn it on |
+| --- | --- | --- | --- |
+| [Vercel Remote Cache](#vercel-remote-cache) | Keeps `lpm run` task results in Vercel | A Vercel access token | `lpm config vercel` |
+| [GitHub Actions cache](#github-actions-cache) | Keeps task results in the GitHub Actions cache of the repository | A GitHub Actions job with `lpm-dev/setup-lpm` | `remote-cache: github` in setup-lpm |
+| [Socket.dev firewall](#socketdev-firewall) | Checks public npm versions with the security policy of your Socket.dev organization | A Socket.dev organization token | `lpm config set socket.firewall true` |
+| [LPM.dev remote cache](#lpmdev-remote-cache) | Keeps task results in the LPM.dev Registry | A Pro personal account or an organization account on LPM.dev | `"enabled": true` under `remoteCache` in `lpm.json` |
+| [LPM Firewall](#lpm-firewall) | Checks public npm versions with verdicts from LPM.dev | A Pro personal account or an organization account on LPM.dev | `lpm config firewall --set monitor` |
+
+The services from other companies do not need an LPM.dev account.
+
+## Remote cache providers
+
+[`lpm run`](/docs/dev/run) keeps the results of cached tasks in a local task cache on each machine. A remote cache shares these results between machines. The remote cache is off until `remoteCache.enabled` is `true` in `lpm.json`, or until `LPM_REMOTE_CACHE=1` is set.
+
+The provider is the service that keeps the remote cache. Select it with `remoteCache.provider`:
+
+```json title="lpm.json"
+{
+  "remoteCache": {
+    "enabled": true,
+    "provider": "vercel"
+  }
+}
+```
+
+| `provider` | Service |
+| --- | --- |
+| `lpm` | The LPM.dev Registry, or a compatible cache server at `remoteCache.url`. This is the default. |
+| `vercel` | Vercel Remote Cache |
+| `github` | The GitHub Actions cache of the repository that the workflow runs in |
+
+`LPM_REMOTE_CACHE_PROVIDER` selects the provider for one process, and overrides `remoteCache.provider`. If its value is not `lpm`, `vercel`, or `github`, LPM CLI warns and runs the tasks without the remote cache.
+
+### Vercel Remote Cache
+
+Vercel Remote Cache is the cache that Turborepo uses. LPM CLI keeps its task results there without Turborepo. LPM CLI uses its own cache keys, so it does not restore Turborepo results.
+
+```bash
+lpm login --vercel
+lpm config vercel
+lpm run build
+```
+
+`lpm login --vercel` asks for a Vercel access token and makes sure that Vercel accepts it. Then it stores the token in the OS keychain, or in the encrypted file fallback. `lpm config vercel` selects Vercel in the `lpm.json` of the current directory and asks for the Vercel team. It needs an interactive terminal.
+
+Vercel Remote Cache needs a Vercel account and an access token for the team. In CI, set the token as `TURBO_TOKEN` and the slug of the team as `TURBO_TEAM`:
+
+```yaml title="GitHub Actions build step"
+- run: lpm run build
+  env:
+    TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+    TURBO_TEAM: acme
+```
+
+A build on Vercel needs no token, because Vercel sets `VERCEL_ARTIFACTS_TOKEN` and `VERCEL_ARTIFACTS_OWNER`. In GitHub Actions, Vercel's OIDC action can supply the token without a stored secret. See the [Vercel Remote Cache guide](/docs/guides/vercel-remote-cache).
+
+### GitHub Actions cache
+
+The GitHub Actions cache is the storage that `actions/cache` uses. LPM CLI can keep task results in the cache of the repository that the workflow runs in. It needs no account, token, or stored secret, because the credentials of the job reach the cache.
+
+```yaml title=".github/workflows/build.yml"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lpm-dev/setup-lpm@v1
+        with:
+          registry: false
+          remote-cache: github
+      - run: lpm install
+      - run: lpm run build
+```
+
+GitHub gives the cache credentials only to JavaScript actions, so a `run:` step does not see them. `remote-cache: github` passes them to the steps after setup-lpm. It also sets `LPM_REMOTE_CACHE=1` and `LPM_REMOTE_CACHE_PROVIDER=github` for those steps, so `lpm.json` needs no change. `registry: false` skips the LPM.dev registry setup of setup-lpm.
+
+The provider works only in GitHub Actions. If `lpm.json` selects `github`, runs on other machines use the local cache alone, without a warning. See the [GitHub Actions cache guide](/docs/guides/github-actions-cache).
+
+### LPM.dev remote cache
+
+The `lpm` provider keeps task results in the LPM.dev Registry. It needs a Pro personal account or an organization account on LPM.dev. A free personal account has no remote cache storage.
+
+```json title="lpm.json"
+{
+  "remoteCache": {
+    "enabled": true
+  }
+}
+```
+
+```bash
+lpm login
+lpm run build
+```
+
+On your computer, LPM CLI can use your [`lpm login`](/docs/infra/login) credentials. These credentials read and write your personal cache. In CI, set `LPM_REMOTE_CACHE_TOKEN` to a token with the `cache:write` scope. A job that only reads can use the `cache:read` scope. The cache of an organization needs a token of that organization. See the [Remote task cache quickstart](/docs/infra/remote-cache#quickstart).
+
+### Another cache server
+
+The `lpm` provider can also use a compatible cache server that you run. Set its URL in `remoteCache.url` or `LPM_REMOTE_CACHE_URL`:
+
+```bash
+export LPM_REMOTE_CACHE_URL="https://cache.example.com/v8"
+export LPM_REMOTE_CACHE_TOKEN="<token>"
+export LPM_REMOTE_CACHE_SIGNATURE_KEY="<signing-key>"
+lpm run build
+```
+
+A server on another host than the LPM registry needs `LPM_REMOTE_CACHE_TOKEN` and `LPM_REMOTE_CACHE_SIGNATURE_KEY`. LPM CLI never sends your registry login to that server. See [Custom cache endpoints](/docs/infra/remote-cache#custom-cache-endpoints).
+
+### Turn the remote cache off
+
+```bash
+LPM_REMOTE_CACHE=0 lpm run build
+lpm run build --no-cache
+```
+
+`LPM_REMOTE_CACHE=0` turns the remote cache off for one run, also when `lpm.json` turns it on. The local cache still works. `--no-cache` skips the local cache and the remote cache.
+
+To turn the remote cache off for a project, set `remoteCache.enabled` to `false` in `lpm.json`. For Vercel, the **Stop using Vercel Remote Cache in this project** choice of `lpm config vercel` does this. To keep lookups but stop uploads, set `LPM_REMOTE_CACHE_READ_ONLY=1` or `remoteCache.readOnly: true`.
+
+## Package firewalls
+
+A firewall checks a package version before LPM CLI installs it. LPM CLI has two firewalls: LPM Firewall and the Socket.dev firewall. Both are off by default. You can use one, both, or neither.
+
+Both firewalls check only versions from the public npm registry, when a command such as [`lpm install`](/docs/packages/install) downloads them. They do not check `@lpm.dev/*` packages or packages from other registries.
+
+### Socket.dev firewall
+
+The Socket.dev firewall asks [Socket.dev](https://socket.dev) what the security policy of your organization does about each version. If the policy acts on an alert with `error`, the command stops before the version downloads. Versions with `warn` alerts install, and LPM CLI lists them.
+
+```bash
+lpm login --socket
+lpm config set socket.firewall true
+lpm install
+```
+
+The Socket.dev firewall needs a Socket.dev organization token with the `packages:list` scope. `lpm login --socket` makes sure that Socket.dev accepts the token, then stores it. It does not turn the firewall on. In an interactive terminal, `lpm config socket` shows the setting as a toggle.
+
+In CI, set the token in `SOCKET_CLI_API_TOKEN`. `LPM_SOCKET_FIREWALL=1` turns the firewall on for one run:
+
+```bash
+export SOCKET_CLI_API_TOKEN="<organization-token>"
+LPM_SOCKET_FIREWALL=1 lpm ci
+```
+
+Each lookup uses the API quota of your Socket.dev organization. If Socket.dev cannot answer, the command continues and lists the packages that it did not check. See the [Socket.dev firewall guide](/docs/guides/socket-firewall).
+
+### LPM Firewall
+
+LPM Firewall asks the LPM.dev Registry for a verdict on each version. Package metadata and downloads still come from the registries that you configured. LPM Firewall needs an LPM.dev login, or `LPM_TOKEN` in CI, for a Pro personal account or an organization account.
+
+```bash
+lpm login
+lpm config firewall --set monitor
+lpm install
+```
+
+| Mode | Effect |
+| --- | --- |
+| `off` | No check. This is the default. |
+| `monitor` | Reports warnings and block verdicts. Downloads do not wait, and the command continues. |
+| `enforce` | Stops the command for a blocked version, or when the check cannot run. |
+
+`LPM_NPM_FIREWALL` sets the mode for one command. If `~/.lpm/config.toml` also sets a mode, the stricter mode applies. See [Firewall for npm](/docs/guides/firewall).
+
+### Use both firewalls
+
+```bash
+lpm config firewall --set enforce
+lpm config set socket.firewall true
+lpm install
+```
+
+You can turn on both firewalls. The command stops if either firewall blocks a version. To use only the Socket.dev firewall, keep the LPM Firewall mode at `off`, the default.
+
+### Turn a firewall off
+
+```bash
+lpm config firewall --set off
+lpm config set socket.firewall false
+LPM_SOCKET_FIREWALL=0 lpm install
+```
+
+The first two commands save the change in `~/.lpm/config.toml`. `LPM_SOCKET_FIREWALL=0` turns the Socket.dev firewall off for one run. `LPM_NPM_FIREWALL=off` cannot turn off a mode that `~/.lpm/config.toml` saves, because the stricter mode applies.
+
+Your approved security posture is the set of security settings that you approved on this computer. A change that weakens it asks for Touch ID, Windows Hello, or your password. In CI, or with `--json`, the change needs a grant from [`lpm security unlock`](/docs/infra/security#temporary-unlocks) first. A [managed security policy](/docs/infra/security#managed-machine-policy) can keep a firewall on, and only an administrator can change that policy.
+
+To allow one version that LPM Firewall blocks, use [`lpm firewall bypass`](/docs/infra/firewall-bypass). The firewall stays on. To allow a version that Socket.dev blocks, change the security policy of your organization on Socket.dev.
+
+## Show and remove credentials
+
+```bash
+lpm cache status
+lpm config list
+lpm whoami
+lpm logout --vercel
+lpm logout --socket
+```
+
+`lpm cache status` shows the remote cache provider and its status. `lpm config list` shows the firewall settings and the source of each value. When you are logged in with `lpm login`, `lpm whoami` also lists the Socket.dev and Vercel credentials that LPM CLI finds. It does not test them.
+
+`lpm logout --vercel` and `lpm logout --socket` remove a stored token. They do not change `lpm.json` or the Socket.dev settings. `TURBO_TOKEN` and `SOCKET_CLI_API_TOKEN` still work after a logout.
+
+## See also
+
+- [Remote task cache](/docs/infra/remote-cache): how the remote cache works, for each provider
+- [Vercel Remote Cache guide](/docs/guides/vercel-remote-cache): set up Vercel Remote Cache step by step
+- [GitHub Actions cache guide](/docs/guides/github-actions-cache): set up the GitHub Actions cache step by step
+- [Socket.dev firewall](/docs/guides/socket-firewall): what Socket.dev checks and blocks
+- [Firewall for npm](/docs/guides/firewall): LPM Firewall modes and policy groups
+- [lpm login, logout, and whoami](/docs/infra/login): store and remove the Vercel and Socket.dev tokens
+- [lpm config](/docs/infra/config): the firewall, Socket.dev, and Vercel settings
+- [lpm security](/docs/infra/security): approvals and the managed security policy
