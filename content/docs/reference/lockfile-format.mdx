@@ -5,7 +5,7 @@ description: "Read the TOML lockfile fields, exact dependency targets, workspace
 
 `lpm.lock` records the exact dependency graph for a project or workspace. LPM CLI uses this file for repeatable installs.
 
-The current schema is **14**. It uses TOML only. Commit `lpm.lock` with the manifest changes that produced it.
+The current schema is **15**. It uses TOML only. Commit `lpm.lock` with the manifest changes that produced it.
 
 ```bash
 lpm install
@@ -39,7 +39,7 @@ Let [lpm install](/docs/packages/install) generate the file.
 ambient-peer-installs = ["react"]
 
 [metadata]
-lockfile-version = 14
+lockfile-version = 15
 resolved-with = "greedy-fusion"
 
 [importers."."]
@@ -83,7 +83,7 @@ source = "registry+https://registry.npmjs.org"
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `lockfile-version` | Integer | File schema version. Current: `14`. |
+| `lockfile-version` | Integer | File schema version. Current: `15`. |
 | `resolved-with` | String, optional | Resolver name, such as `greedy-fusion` or `pubgrub`. |
 | `auto-isolated-peer-conflicts` | Boolean | `true` when peer conflicts caused automatic isolated linking. Omitted when false. |
 
@@ -192,6 +192,8 @@ target-name = "react"
 target-version = "19.0.0"
 # Optional source identity:
 # target-wrapper-id = "<source-id>"
+# When the consumer declares the peer optional:
+# optional = true
 
 [packages.peer-targets]
 react = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -206,12 +208,14 @@ Each target must exist in the same standalone graph or importer selection.
 Packages can share a name, version, and archive but need different instances because their dependency or peer targets differ.
 Missing, ambiguous, or inconsistent targets fail validation.
 
+`optional = true` marks a peer edge that the consumer declares optional in `peerDependenciesMeta`. Such an edge does not make its provider required. With `--omit=optional`, LPM CLI leaves out an optional dependency that only optional peer edges reach. It also removes those edges. Entries from an older LPM CLI do not record the flag. Their peer edges count as required until LPM CLI resolves them again. See [Schema upgrades and recovery](#schema-upgrades-and-recovery).
+
 ### Platform and engine checks
 
 LPM CLI applies `os`, `cpu`, and `libc` restrictions again when it reuses the lockfile.
 It skips incompatible optional packages. Incompatible required packages fail the install.
 
-In a schema 14 file, each Linux native row records the `libc` restriction that the registry gives. For older files, see [Schema 13 lockfiles](#schema-13-lockfiles).
+In a file at schema 14 or later, each Linux native row records the `libc` restriction that the registry gives. For older files, see [Schema 13 lockfiles](#schema-13-lockfiles).
 
 Dependency Node.js requirements are checked against the effective runtime and `engine-strict` setting.
 See [npm compatibility](/docs/packages/npm-compatibility).
@@ -337,7 +341,21 @@ Review source changes, integrity changes, new dependencies, and publication evid
 ## Schema upgrades and recovery
 
 `lockfile-version` identifies the file schema, rather than the CLI release. Older clients reject unsupported newer schemas.
-LPM CLI 0.90.0 and earlier releases reject schema 14. Before you commit a schema 14 file, update LPM CLI on every machine and CI job that reads the lockfile.
+LPM CLI 0.90.0 and earlier releases reject schemas 14 and 15. A build that writes schema 14 rejects schema 15. It also rejects a schema 14 workspace file that marks an optional peer edge. Before you commit a schema 14 or 15 file, update LPM CLI in every place that reads the lockfile. This includes each machine and each CI job.
+
+Schema 15 records which peer edges of each entry are [optional](#dependency-and-peer-targets). Older files never recorded this. So when an install rewrites a schema 13 or 14 file that has peer edges, it writes schema 14 at most. The file stays at schema 14 until LPM CLI resolves again the packages that declare these edges.
+
+In a schema 14 file, only the entries that LPM CLI resolved again mark their optional edges. So a frozen install sets up the same packages as the install that wrote the file. The peer edges of the other entries count as required. These installs record the missing flags:
+
+- An install after a dependency change that resolves the graph again records every edge.
+- `lpm install --force` records every edge.
+- `lpm install <pkg>` can add a package and keep the other entries. It then reads the flag of each kept entry from the manifest of that entry.
+
+In a workspace, the file moves to schema 15 when no importer keeps entries with peer edges from the older file.
+
+A file without peer edges moves to schema 15 with the next online install. A workspace entry has the same content address in schemas 14 and 15. An entry without an optional peer edge has the same content address in schema 13 too.
+
+If the `libc` restriction of a Linux native row is still unconfirmed, a resolution writes schema 13. Schema 13 records no optional edges either. When the registry confirms the row, the file moves to schema 14. The next resolution, such as `lpm install --force`, then records the edges.
 
 Frozen and offline installs require schema 13 or later. Schema 13 is the first schema that records the exact-instance graph. These installs accept a schema 13 file and do not rewrite it. See [Schema 13 lockfiles](#schema-13-lockfiles).
 
@@ -360,7 +378,7 @@ See [lpm migrate](/docs/packages/migrate#converted-files-and-installation) for s
 
 ### Schema 13 lockfiles
 
-In some installs, LPM CLI 0.90.0 locked a Linux native build from the abbreviated package metadata of npm. This short form of the metadata has no `libc` field. The row then has no `libc` restriction, so the package installs on glibc hosts and on musl hosts. A glibc host can then get the musl build next to the glibc build, or the reverse. A schema 14 file has no such rows.
+In some installs, LPM CLI 0.90.0 locked a Linux native build from the abbreviated package metadata of npm. This short form of the metadata has no `libc` field. The row then has no `libc` restriction, so the package installs on glibc hosts and on musl hosts. A glibc host can then get the musl build next to the glibc build, or the reverse. A file at schema 14 or later has no such rows.
 
 LPM CLI repairs older files automatically. Before a command uses a lockfile older than schema 14, LPM CLI looks up each row that can lack its `libc` restriction. A row can lack it when all of these are true:
 
@@ -385,7 +403,7 @@ The lookup runs in every command that installs from `lpm.lock`. These commands i
 
 | Command | Result |
 | --- | --- |
-| Online install | Fills in the recovered `libc` values. Writes the lockfile as schema 14 when the registry confirms every row. |
+| Online install | Fills in the recovered `libc` values. Writes the lockfile at schema 14 or later when the registry confirms every row. |
 | Frozen install (`lpm ci`, `--frozen-lockfile`, or the automatic frozen mode in CI) | Uses the recovered values in memory. `lpm.lock` stays at schema 13. |
 | Offline install (`--offline`) | Uses only the [saved answers](#saved-libc-answers) and sends no request. |
 | `lpm fetch` | [Saves](#saved-libc-answers) the recovered values for the offline install that comes next. Stores every build that the unchanged rows can select. Never writes `lpm.lock`. |
@@ -410,7 +428,7 @@ An offline install prints the last warning when it has no saved answer for a row
 
 Some commands read the installed tree, such as [lpm licenses](/docs/packages/licenses), [lpm sbom](/docs/packages/sbom), and [lpm audit](/docs/packages/audit). A frozen install can leave out an optional Linux native row of a schema 13 file. If such a row is not installed, these commands treat it as skipped for this platform.
 
-To stop these lookups in frozen and offline jobs, run an online install one time. Then commit the schema 14 file:
+To stop these lookups in frozen and offline jobs, run an online install one time. Then commit the file that it writes, at schema 14 or later:
 
 ```bash
 lpm install
