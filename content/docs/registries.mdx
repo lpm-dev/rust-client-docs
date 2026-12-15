@@ -73,7 +73,7 @@ For per-environment tokens, prefer `${VAR}` expansion in trusted config over har
 
 ### Keep credentials outside registry URLs
 
-LPM CLI rejects registry URLs that contain a username or password. The error appears before registry requests, manifest changes, or lockfile writes. Use a registry-scoped token as shown above, or scoped Basic authentication:
+LPM CLI rejects registry URLs that contain a username or password, with a `config` error. The error appears before registry requests, manifest changes, or lockfile writes. Use a registry-scoped token as shown above, or scoped Basic authentication:
 
 ```ini title="~/.npmrc"
 //npm.my-company.com/team/:username=${REGISTRY_USER}
@@ -84,11 +84,13 @@ LPM CLI rejects registry URLs that contain a username or password. The error app
 
 On Unix, protect credential files with `chmod 600 ~/.npmrc`. Files readable by other users cannot supply authentication fields. See [authentication permissions](/docs/infra/authentication).
 
+Warnings and errors about `.npmrc` don't quote a token. A line without `=`, which `.npmrc` reads as a key, is named by its line number only. An auth key is named by its host, with `…` for a path, and without the URL's user name, password or query. An auth key whose URL holds a user name or password is skipped and named by its host, with that reason. One whose URL holds a query or a fragment is skipped, since no request URL matches it, and named by its line number. A misspelled key, such as `@myorg:regsitry`, is still quoted, unless it reads like a token.
+
 If an older CLI wrote a password into `lpm.lock`, move the credential to scoped configuration. Run `lpm install --force` to regenerate the lockfile, then run `lpm install --frozen-lockfile`. The forced install also resolves versions again and downloads packages. If you committed or shared the old password, rotate it at the registry.
 
 ## Registry configuration size limits
 
-Each `.npmrc` layer has a 1 MiB limit, and each file referenced by `cafile`, `certfile`, or `keyfile` has a 1 MiB limit. LPM CLI enforces these limits before parsing or building an HTTP client. Missing optional layers are still skipped, but an oversized or invalid UTF-8 `.npmrc` is a fatal configuration error: it is not ignored in favor of a lower-precedence registry. An oversized TLS file likewise fails with its path and byte limit, without logging tokens, certificates, keys, or file contents.
+Each `.npmrc` layer has a 1 MiB limit, and each file referenced by `cafile`, `certfile`, or `keyfile` has a 1 MiB limit. LPM CLI enforces these limits before parsing or building an HTTP client. Missing optional layers are still skipped, but an oversized or invalid UTF-8 `.npmrc` is a fatal `config` error: it is not ignored in favor of a lower-precedence registry. An oversized TLS file likewise fails with its path and byte limit, without logging tokens, certificates, keys, or file contents.
 
 For installs, these errors surface before dependency resolution or any registry request. Inline `ca` / `cert` / `key` values are part of the containing `.npmrc` and therefore covered by that file's 1 MiB layer limit. See [local configuration size limits](/docs/project-setup#local-configuration-size-limits) for non-registry config and explicit exclusions.
 
@@ -109,6 +111,15 @@ Registry read errors remove known request credentials from reflected response te
 ## TLS, custom CAs, and mTLS
 
 LPM CLI honors the same `.npmrc` TLS keys npm does. All settings can be set globally or per-origin (`//host/:key=value`); per-origin scoping wins for the matching host.
+
+Installs and the commands that talk to a package registry apply them:
+
+- Commands that read: `lpm info`, `lpm search`, `lpm outdated`, `lpm upgrade`, `lpm query`, `lpm audit` (including `lpm audit fix` and `lpm audit signatures`), `lpm quality`, `lpm whoami`, `lpm health`, `lpm pool`, `lpm skills add` from the LPM.dev Registry, and the global commands.
+- Commands that change a registry or sign in: `lpm publish` to LPM.dev and to npm-compatible registries (including trusted publishing), `lpm release publish`, `lpm stage`, `lpm unpublish`, `lpm deprecate`, `lpm undeprecate`, `lpm token-rotate`, `lpm login` (including `lpm login --npm`), `lpm logout --revoke`, `lpm setup ci npmrc`, `lpm setup local`, and `lpm verify-npm`.
+
+Each command loads the TLS files only for the registries it contacts, and `strict-ssl=false` applies to all of them with the same warning. Refreshing an expired LPM.dev session uses the same settings. Commands not listed above use the default trust store, such as `lpm env`, `lpm mcp serve`, and the self-update check.
+
+Registry reads and tarball uploads retry dropped connections, timeouts, and server errors. A publish to LPM.dev retries dropped connections, timeouts, and gateway errors (HTTP 502 to 504), and before each of those retries it asks the registry whether it already has the version, so a retry never publishes twice. When LPM.dev rate-limits a publish, it waits as `Retry-After` asks and tries again; it waits longer than 10 seconds only once, and a wait longer than a minute fails the publish. A publish to an npm-compatible registry follows the registry's redirects and is otherwise sent again only to answer a one-time password or browser challenge, never after a failure. Reads, uploads and publishes all fail at once instead when the server's certificate fails verification, the server refuses the client certificate, or the two sides share no protocol version or cipher suite, since a retry can't change those failures. A publish to LPM.dev that meets one of these after a redirect first asks the registry whether it kept the version.
 
 ### Trusting a corporate CA
 
@@ -236,7 +247,9 @@ To generate `.npmrc` for an npm-compatible client in CI, provide `LPM_TOKEN`, an
 lpm setup ci npmrc # generates an .npmrc for CI/CD use
 ```
 
-For a protected project-local file, run `lpm setup local`. It creates a read-only project token for 30 days by default (1–90 days), preserves other `.npmrc` routes, writes only the scoped `@lpm.dev/*` route, and ensures `.npmrc` is ignored by git. See [`lpm setup`](/docs/infra/setup#local-authentication).
+For a protected project-local file, run `lpm setup local`. It creates a read-only project token for 30 days by default (1–90 days), preserves other `.npmrc` routes, writes only the scoped `@lpm.dev/*` route, and ensures `.npmrc` is ignored by git. See [`lpm setup`](/docs/infra/setup#create-a-local-project-token).
+
+npm, pnpm, Yarn 1, and Bun read these files. Yarn 2 and later read the registry from `.yarnrc.yml` instead. To set up any of them without LPM CLI, see [Use other package managers](https://lpm.dev/docs/getting-started/authentication#use-other-package-managers) on lpm.dev.
 
 ## Mixing registries in one project
 

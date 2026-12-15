@@ -6,11 +6,11 @@ description: "Sign in to package registries, inspect credentials, and clear or r
 Use these commands to authenticate private installs and publishing, check your account, or remove saved credentials.
 
 ```bash
-lpm login [--npm | --github | --gitlab | --login-registry <URL>] [--token <TOKEN>] [--save-env-token]
+lpm login [--npm | --github | --gitlab | --login-registry <URL> | --socket] [--token <TOKEN>] [--save-env-token]
 lpm login --device [--json]
 lpm login --complete <LOGIN_ID> [--json]
 lpm whoami
-lpm logout [--npm] [--github] [--gitlab] [--logout-registry <URL>] [--all] [--revoke]
+lpm logout [--npm] [--github] [--gitlab] [--socket] [--logout-registry <URL>] [--all] [--revoke]
 ```
 
 Public package installs do not require login. LPM CLI supports npm, LPM.dev Registry, and private registries through [registry configuration](/docs/registries).
@@ -33,6 +33,8 @@ The aliases `lpm l` and `lpm lo` select login and logout.
 
 These commands manage credentials outside `lpm.json`. Project environment mappings do not configure login.
 
+Saved logins belong to the LPM home: `~/.lpm`, or the directory that [`LPM_HOME`](/docs/reference/env-vars#filesystem-layout) names. Each LPM home keeps its own logins, including its entries in the OS credential store. After you change `LPM_HOME`, run `lpm login` again. See [credential storage](/docs/infra/authentication#credential-storage).
+
 ## Choose a registry
 
 | Target | Command | Credential behavior |
@@ -42,6 +44,7 @@ These commands manage credentials outside `lpm.json`. Project environment mappin
 | GitHub Packages | `lpm login --github` | Use an environment token, `gh`, or a saved fallback. |
 | GitLab Packages | `lpm login --gitlab` | Use an environment token, `glab`, or a saved fallback. |
 | Custom npm-compatible registry | `lpm login --login-registry <URL>` | Save a token scoped to that registry URL and path. |
+| Socket.dev | `lpm login --socket` | Save a Socket.dev API token for the Socket.dev firewall and the check of dependency skills. |
 
 Choose one login target. Explicit tokens require a third-party target; plain browser login rejects `--token`.
 
@@ -53,13 +56,25 @@ Choose one login target. Explicit tokens require a third-party target; plain bro
 lpm login
 ```
 
-Complete authentication in the browser, then select **Authorize CLI**. The local callback must complete within two minutes.
+Complete authentication in the browser, then select **Authorize CLI**. The local callback must complete within two minutes. If it doesn't, the command fails with `browser_auth`.
+
+If the `BROWSER` environment variable is set, LPM CLI opens the page with the command that it names. Otherwise LPM CLI uses the system browser. The `BROWSER` value works the same on macOS, Linux, and Windows:
+
+- Separate more than one command with `:`, or with `;` on Windows. LPM CLI tries each command in order.
+- Use `%s` where the URL goes. Without `%s`, LPM CLI adds the URL as the last argument.
+- If a command exits with an error within two seconds, LPM CLI tries the next one. If all of them fail, LPM CLI shows the URL so that you can open it yourself.
+
+For example, `BROWSER=false lpm login` opens no browser and shows the URL.
 
 The browser must run on the CLI host. If it does not open, copy the displayed URL into that host's browser.
 
 For SSH, containers, or authorization from another device, use `lpm login --device`.
 
 LPM CLI verifies and saves the returned session. Future protected commands can refresh its access token automatically.
+
+An account keeps up to 20 active `lpm login` sessions, one for each sign-in. If you sign in when the account has 20, LPM.dev ends the session that was used least recently, as `lpm logout --revoke` does.
+
+If the LPM.dev Registry cannot complete the sign-in at once, `lpm login` tries again for up to 30 seconds. If the Registry still cannot complete it, run `lpm login` again.
 
 A valid saved refresh-backed session skips browser authentication. An access token without a refresh credential does not satisfy this check.
 
@@ -78,6 +93,7 @@ lpm whoami --registry https://registry.example.com
 ```
 
 `--registry` selects the browser-login service. `--login-registry` instead stores a token for an npm-compatible registry.
+A trailing slash doesn't change the registry: `https://registry.example.com/` and `https://registry.example.com` share one login. A login that an earlier release stored under the slashed spelling moves to the shared key the first time LPM CLI reads it, unless the shared key already holds a login. Clearing the shared key's login, as `lpm logout` or a rejected session does, removes the slashed login too.
 
 The authorization-code exchange has a 30-second timeout and refuses redirects. If it fails, correct the registry connection and restart login.
 
@@ -167,7 +183,7 @@ The command chooses credentials in this order:
 2. `NPM_TOKEN`
 3. npm web login
 
-Web login requires an interactive terminal. Complete its browser flow within five minutes.
+Web login requires an interactive terminal. Without one, the command exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error that names `--token` and `NPM_TOKEN`. Complete its browser flow within five minutes. A flow that times out, or that npm calls denied or expired, fails with `browser_auth`.
 
 To save a token without a browser:
 
@@ -248,7 +264,30 @@ In an interactive terminal, omit the token to use masked input and optionally se
 lpm login --login-registry https://npm.example.com/team/
 ```
 
-JSON mode and non-interactive shells require `--token`. Storage does not verify the token with the remote registry.
+JSON mode and non-interactive shells require `--token`. Without it, or with an empty `--token`, the command exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error. So does a `--login-registry` value that isn't a registry URL LPM CLI can use; the error doesn't repeat the value, which could hold a credential. Storage does not verify the token with the remote registry.
+
+## Store a Socket.dev token
+
+The [Socket.dev firewall](/docs/guides/socket-firewall) and the optional [Socket.dev check](/docs/packages/dependency-skills#optional-socketdev-check) of dependency skills ask Socket.dev about npm packages. Both need a Socket.dev organization token with the `packages:list` scope:
+
+```bash
+lpm login --socket
+lpm login --socket --token <TOKEN> --json
+```
+
+LPM CLI confirms the token with Socket.dev's API and stores it with your other credentials. It doesn't turn either check on: use [`lpm config socket`](/docs/infra/config#socketdev-settings). It also ends the dependency-skills check's wait after a failed Socket.dev request; the firewall's wait after Socket.dev's quota runs out passes on its own, or ends with a different token. In an interactive terminal, omit `--token` to use masked input. JSON mode and non-interactive shells require `--token`, and exit `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error without it. A token that Socket.dev refuses fails with `skills`.
+
+```json
+{
+  "success": true,
+  "provider": "socket",
+  "organization": "acme",
+  "storage_backend": "keychain",
+  "storage_degraded": false
+}
+```
+
+In CI, set `SOCKET_CLI_API_TOKEN` instead. `lpm login --socket` refuses to run while `LPM_SOCKET_API_URL` is set, because LPM CLI sends the stored token only to Socket.dev's own API.
 
 ## Use credentials in CI
 
@@ -271,6 +310,28 @@ lpm whoami --json
 
 The command checks the selected LPM-compatible registry account. Output includes plan, MFA, Pool access, usage, scopes, credential sources, expiry warnings, and storage health.
 
+The output rounds usage past a limit up, so that it shows as past the limit.
+
+On Hobby, the tarballs of packages whose sales exempt them do not count toward the limit. The content that the registry derives from those packages still counts: READMEs, API docs, LLM context, skill content, and for a Swift package, its source archive, raw `Package.swift`, and manifest bundle. The output shows the storage that the limit counts, and shows the exempt tarballs on a separate line.
+
+Past the storage limit, the output says what publishing does, as the registry reports it:
+
+| Report | What publishing does |
+| --- | --- |
+| Billed | LPM.dev bills storage past the included size per GiB a month, rounded up. The output also says this at the limit, where the next publish starts the billing. |
+| Paused | Billing is not active, so the registry refuses publishes past the limit until billing is active again. While Stripe tries a failed payment again, storage that is already past the limit is still billed. It is not billed while the subscription is paused or after it ended. Past the limit, the output says which of these applies, if the registry reports it. |
+| Blocked | Nothing bills storage past the limit, so the registry refuses publishes to your personal scope past it. On Hobby, this continues until you upgrade, or delete enough storage to go below the limit. On a Pro plan without a subscription, which staff can grant, this continues while the storage stays past the limit. |
+
+At the storage limit, any publish goes past it. The output says so where the registry refuses publishes. At or past the private-package limit, the output says that the registry refuses new private packages in your personal scope.
+
+Some registries do not report what publishing does past the limit, or the storage that the limit counts. The output then compares the whole storage, exempt tarballs included. On Hobby, at or past the limit, the output says that this registry refuses publishes to your personal scope. Packages whose sales exempt them are the exception. Every LPM.dev Registry refuses Hobby storage past its limit. For other plans, the output says only that the storage is past the limit.
+
+JSON output reports what the registry sent. A field is `null` if the registry does not send it:
+
+- `storage_overage`: what publishing does past the limit
+- `storage_excess_billed`: whether storage already past the limit is billed meanwhile
+- `usage.counted_storage_bytes`: the storage the limit counts
+
 Human output masks the email address. JSON includes the full address.
 
 The third-party registry list reports credential availability; it does not test each credential with its provider.
@@ -284,12 +345,15 @@ lpm logout
 lpm logout --npm
 lpm logout --github --gitlab
 lpm logout --logout-registry https://npm.example.com/team/
+lpm logout --socket
 lpm logout --all
 ```
 
 Plain logout clears the saved session for the selected LPM-compatible registry. Third-party flags clear their selected saved credentials; you can combine them.
 
-`--all` clears that LPM-compatible session and supported third-party and custom credentials. It does not select every saved browser-registry session.
+`--all` clears that LPM-compatible session, supported third-party and custom credentials, and the Socket.dev token. It does not select every saved browser-registry session.
+
+`--socket` removes the stored Socket.dev token and leaves the Socket.dev settings as they are. With the firewall still on, installs warn that nothing is checked.
 
 GitHub and GitLab logout removes only fallbacks saved by LPM CLI. It does not sign out of `gh` or `glab`.
 
@@ -320,7 +384,7 @@ Third-party login also reports `source` and `stored`. `stored` identifies creden
 
 Source values include `explicit-token`, `env:NPM_TOKEN`, `env:GITHUB_TOKEN`, `env:GITLAB_TOKEN`, `env:CI_JOB_TOKEN`, `gh`, `glab`, and `stored`.
 
-Saved credentials use the OS keychain when available. `storage_degraded: true` identifies the encrypted file fallback.
+Saved credentials use the OS keychain when available. `storage_degraded: true` identifies the encrypted file fallback in the LPM home.
 
 After you repair the keychain, log out and sign in again to store a new browser session there.
 

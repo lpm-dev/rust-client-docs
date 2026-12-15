@@ -24,7 +24,7 @@ Use [`lpm.toml`](/docs/reference/lpm-toml) or [`package.json > lpm`](/docs/refer
 | macOS and Linux | `~/.lpm/config.toml` |
 | Windows | `%USERPROFILE%\.lpm\config.toml` |
 
-[`LPM_HOME`](/docs/reference/env-vars#filesystem-layout) moves the configuration file with the store, cache, and global installation root.
+[`LPM_HOME`](/docs/reference/env-vars#filesystem-layout) moves the configuration file with the rest of the LPM home: login state, local env secrets, the store, caches, and the global installation root.
 The file is created on the first configuration write. A missing file supplies no user overrides.
 Configuration reads have a 16 MiB limit.
 Security-sensitive commands reject read errors, malformed TOML, and invalid security controls before applying them.
@@ -71,20 +71,13 @@ lpm run build --all --workspace-concurrency 2
 | `engine-strict` | Boolean | `true` | Enforce supported project and dependency engine requirements. False changes failures to warnings. |
 | `strict-peer-dependencies` | Boolean | `false` | Fail on missing required peers, incompatible peer versions, and peer conflicts. |
 | `auto-install-peers` | Boolean | `true` | Install missing non-optional peers at the project root. |
-| `auto-install-lpm-skills` | Boolean | `true` | Reconcile package skills from installed `@lpm.dev/*` packages. |
-| `noSkills` | Boolean | `false` | Legacy inverse of automatic skill installation. The canonical key takes precedence. |
 | `install-time-source-analysis` | Boolean | `false` | Analyze package source during extraction and for the install summary. |
 | `fetch-lpm-security-insights` | Boolean | `true` | Use LPM.dev Registry security and lifecycle data for its packages. |
 | `audit-after-install` | Boolean | `false` | Add an audit summary after a successful install. Findings do not fail installation. |
 | `noSecuritySummary` | Boolean | `false` | Hide the human-readable install security summary. |
-| `noEditorSetup` | Boolean | `false` | Accepted compatibility setting with no current effect on installation. |
 
 `engine-strict` uses the workspace-root project value before this file. `--no-engine-strict` overrides both.
 Peer settings use the project value before this file. Explicit strict-peer flags override both sources.
-
-Automatic package skills resolve from `--skills` or `--no-skills`, the canonical user key, inverted `noSkills`, then `true`.
-The configuration command removes the legacy key when it writes the canonical setting.
-Disabling automatic skills does not delete existing skills or affect explicit [`lpm skills add`](/docs/packages/skills).
 
 Source analysis and Registry insights are independent.
 Re-enabling source analysis fills missing or outdated analysis caches from existing package bytes.
@@ -93,6 +86,44 @@ Re-enabling source analysis fills missing or outdated analysis caches from exist
 Audit-after-install resolves from its CLI flags, a valid `LPM_AUDIT_AFTER_INSTALL` value, this file, then `false`.
 An invalid environment value falls back to this file.
 `noSecuritySummary` combines with its CLI flag: either true value hides the summary.
+
+### Agent skills
+
+```toml title="~/.lpm/config.toml"
+[skills]
+lpm-dev-packages = true
+other-packages = true
+security-provider = "none"
+```
+
+| Key | Accepted value | Default | Behavior |
+| --- | --- | --- | --- |
+| `skills.lpm-dev-packages` | Boolean | `true` | Fetch the reviewed skills of `@lpm.dev/*` dependencies and link them for agents. |
+| `skills.other-packages` | Boolean | `true` | Link the skills of npm and other dependencies that a project's `package.json > lpm > skills` policy allows. |
+| `skills.security-provider` | `"none"`, `"socket"` | `"none"` | Ask Socket.dev about npm packages before their skills link. |
+| `auto-install-lpm-skills` | Boolean | `true` | Legacy name of `skills.lpm-dev-packages`. Read only while the new key is absent. |
+| `noSkills` | Boolean | `false` | Legacy inverse of `skills.lpm-dev-packages`. Read only while both keys above are absent. |
+
+The LPM.dev setting resolves from `--skills` or `--no-skills`, `skills.lpm-dev-packages`, `auto-install-lpm-skills`, inverted `noSkills`, then `true`.
+`--skills` also turns on `skills.other-packages` for one run, and `--no-skills` skips all skill work for one run.
+The configuration commands remove both legacy keys when they write the LPM.dev setting.
+Turning a setting off removes the agent links that LPM CLI made for that kind of skill. It does not delete files in `.lpm/skills/` or affect explicit [`lpm skills add`](/docs/packages/skills).
+An invalid value, such as a `skills` key that is not a table, stops dependency skill linking. Each install warns until you fix it.
+Boolean keys also accept the strings `true`, `false`, `yes`, `no`, `on`, `off`, `1`, `0`, `enabled`, and `disabled`.
+See [skill settings](/docs/infra/config#skill-settings) and [Dependency skills](/docs/packages/dependency-skills).
+
+### Socket.dev
+
+```toml title="~/.lpm/config.toml"
+[socket]
+firewall = false
+```
+
+| Key | Accepted value | Default | Behavior |
+| --- | --- | --- | --- |
+| `socket.firewall` | Boolean | `false` | Check npm packages with your Socket.dev security policy before they download. See the [Socket.dev firewall](/docs/guides/socket-firewall). |
+
+`LPM_SOCKET_FIREWALL` overrides it for one run. Turning it off where the approved posture keeps it on needs approval; see [Security-sensitive keys are proposals](#security-sensitive-keys-are-proposals).
 
 ### Lifecycle scripts and sandbox
 
@@ -194,7 +225,9 @@ mode = "monitor"
 [firewall.npm.policies]
 trusted_public_malicious_advisories = "block"
 lpm_ai_confirmed_malware = "block"
+lpm_ai_dependency_script_policy = "block"
 lpm_ai_agent_control_surface = "warn"
+lpm_ai_telemetry = "warn"
 critical_vulnerability = "warn"
 lpm_ai_suspicious = "warn"
 ```
@@ -207,9 +240,13 @@ Unknown policy names and invalid actions fail validation.
 `LPM_NPM_FIREWALL` can tighten the user mode but cannot weaken it.
 `report` is a compatibility alias for `monitor`.
 The legacy `static_only_suspicious` group applies only when `lpm_ai_suspicious` is absent.
+If the table sets `lpm_ai_suspicious` without `lpm_ai_telemetry`, telemetry uses the `lpm_ai_suspicious` action, never below the approved telemetry action unless the approved firewall mode, which a managed security policy may set, is `off`; a managed telemetry action holds whenever the firewall runs.
 Configuration commands write canonical names.
 
 Installs read profiles when LPM Firewall is active. `lpm config list` also checks inactive profiles.
+Without a `[firewall.npm.policies]` table, installs use the listed defaults, raised to any stricter action in the approved profile; an approved looser action applies only while the table asks for it. A profile from the managed security policy applies as written. The table asks only for the groups it names, with `lpm_ai_telemetry` following a named `lpm_ai_suspicious` but never below the approved telemetry action unless the firewall mode a managed security policy sets, or else the approved one, is `off` and no managed security policy sets the profile; the groups it leaves out run as they would without a table, and an empty table asks for nothing.
+A profile that stops or reports less than the approved one is a request: installs refuse it until you approve it with `lpm config firewall`, or, while a managed security policy sets the firewall mode or profile, until its administrator changes the policy. `lpm config list` shows the approved action in that case.
+Exceptions for specific versions don't belong here; use [`lpm firewall bypass`](/docs/infra/firewall-bypass).
 See [Firewall for npm](/docs/guides/firewall) for policy meanings, mode aliases, and entitlement behavior.
 
 ## Policy extensions

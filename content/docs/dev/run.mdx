@@ -7,6 +7,7 @@ Run package scripts and configured tasks. Use task dependencies to put checks be
 
 ```bash
 lpm run [OPTIONS] <SCRIPTS>... [-- <ARGS>...]
+lpm run
 ```
 
 ## Quickstart
@@ -18,8 +19,16 @@ lpm run lint test --parallel --stream
 lpm run test -- --run
 ```
 
+`lpm run` without a script name lists what it can run: the scripts in `package.json` and the tasks in `lpm.json`, as `lpm run <name>` would pick them, with a task's command taking the place of a script of the same name and names starting with `.` left out. With `--json` it prints `{"success": true, "scripts": [{"name": …, "source": "package.json" | "lpm.json"}], "total": N}`, names only. In a project with nothing to list, it fails with `not_found`. Options that only apply to a run, such as `--parallel`, `--no-cache` or `--env`, need a script name; without one the command exits `2`.
+
+An unknown script name fails with `not_found`.
+
 Without `lpm.json`, LPM CLI uses the scripts in `package.json`.
 It adds project and workspace executables from `node_modules/.bin` to the command's `PATH`.
+
+If npm is installed beside `node`, a script also finds npm's `node-gyp` command, after the project's executables and before the rest of `PATH`. A script such as `node-gyp rebuild` then runs without `node-gyp` in `devDependencies`, as it does under `npm run`. If `npm_config_node_gyp` names a script, the command runs that script instead. LPM CLI keeps the command in `cache/node-gyp-bin` under the LPM home.
+
+You can run the command from a subdirectory. An ordinary run acts on the nearest directory at or above the current one that has a `package.json` or an `lpm.json`, stopping before your home directory. LPM CLI prints that directory when it is not the current one. Scripts run in that directory, as npm runs them.
 
 | Mode | Behavior |
 | --- | --- |
@@ -85,6 +94,18 @@ Arguments after `--` go to each executed main task, including prerequisites. The
 Shell metacharacters in forwarded arguments remain argument data.
 On Windows, forwarded arguments cannot contain line breaks.
 
+### Network folders on Windows
+
+cmd.exe can't run in a network folder, such as a share, a mapped network drive's UNC path or a Parallels shared folder. Started there, it runs in the Windows directory instead. So in a network folder, LPM CLI starts scripts, services and batch-file tools through a drive letter:
+
+- one you already mapped to the share, or to a folder above the project, which LPM CLI never removes;
+- otherwise a letter another LPM CLI process already uses for the share, which stays until the last of them is done;
+- otherwise the first free letter from `Z:` down, skipping network drives you remembered, defined for your sign-in alone, as `subst` defines one. An elevated terminal is a sign-in of its own, with letters of its own.
+
+LPM CLI says which letter it used, unless you mapped it, and removes its own once its scripts are done.
+
+When no drive letter is free, the script doesn't run. Free a letter, or map one to the share yourself. A process a script leaves running after LPM CLI exits, such as a daemon, loses a letter LPM CLI defined; map the share yourself for one. A letter left behind when LPM CLI was stopped abruptly stays until you sign out. `subst` lists it, and `subst Z: /d` removes it.
+
 Package scripts run `pre<name>`, the main script, then `post<name>`.
 A failed phase stops the later phases.
 An explicit task command does not use package pre/post hooks.
@@ -93,17 +114,21 @@ Each package phase receives [npm script context](/docs/packages/npm-compatibilit
 
 ## Task order and failures
 
-Without `--parallel`, independent tasks keep the order from the command line. Prerequisites always run before their dependents.
+Without `--parallel`, independent tasks keep the order from the command line. Prerequisites always run before their dependents, right before the first requested task that needs them: with `deploy` depending on `build`, `lpm run deploy notify` runs `build`, `deploy`, then `notify`.
 
 ```bash
 lpm run lint test build --parallel
 lpm run lint test build --parallel --no-bail --stream
 ```
 
+With `--parallel`, independent tasks run in batches of up to one task per available processor. Each batch starts when the previous one finishes. Long-running watchers past the first batch therefore never start; run them as [`lpm dev`](/docs/dev/dev) services instead.
 By default, a failure prevents the next batch from starting. Already running tasks finish.
 With `--no-bail`, independent tasks continue. Tasks whose prerequisites failed remain skipped.
 
+On Unix, Ctrl+C or SIGTERM stops the running scripts. LPM CLI forwards SIGTERM, which reaches only LPM CLI when it runs as a container's main process or under an IDE's stop button, to each script and its descendants. A terminal Ctrl+C already reaches the scripts, so LPM CLI doesn't send it again. Each script has 5 seconds to finish its cleanup before LPM CLI stops what remains. An interrupted run exits with `130` for SIGINT or `143` for SIGTERM.
+
 `--stream` shows live output with task prefixes, including sequential runs and levels with one task.
+In a workspace run, the prefix also names the member, as in `web:build`.
 Cached logs use the same prefixes. The global color setting also applies to streamed output.
 Parallel output is otherwise buffered per task.
 Captured logs have a 10 MiB limit per stream across the task's phases.
@@ -123,7 +148,7 @@ lpm run test --affected --base origin/main
 lpm run build --filter-prod '...shared'
 ```
 
-Workspace modes require a workspace. The current directory identifies the project for ordinary single-package runs.
+Workspace modes require a workspace, which LPM CLI discovers from the current directory. Ordinary single-package runs use the nearest project, as described in the [quickstart](#quickstart).
 
 Repeated filters select the union of their matches. Filters and `--affected` also combine by union.
 `--all` cannot be combined with either filter flag or `--affected`.
@@ -154,8 +179,9 @@ A local run without workspace selection rejects reachable `^task` dependencies. 
 
 ### Concurrency and changed files
 
-`--workspace-concurrency <N>` limits concurrent members within each dependency level.
+`--workspace-concurrency <N>` limits concurrent members within each dependency level. A member starts as soon as another finishes, and after a failure, members that haven't started are skipped unless you pass `--no-bail`.
 The default comes from `lpm.toml` under `[workspace].concurrency`, then `~/.lpm/config.toml` under `workspace-concurrency`, then available processors.
+Members that run at the same time show prefixed live output, as with `--stream`, so each line names its member and task instead of mixing with the others. `--json` keeps its captured output, and a concurrency of `1` keeps the terminal output of each member.
 `--parallel` separately controls independent tasks inside each member.
 
 ```bash
@@ -187,7 +213,7 @@ LPM CLI strips inherited credentials and protected runtime variables before it s
 Explicit project secrets remain available. Files, secrets, and schema defaults cannot inject protected runtime hooks such as `NODE_OPTIONS`.
 
 The environment schema checks effective values and supplies configured defaults.
-`--no-env-check` skips both schema checks and defaults.
+`--no-env-check` skips value checks and schema defaults. Declaration errors in `lpm.json` always stop the command.
 
 Runtime selection uses the project's [runtime configuration](/docs/dev/use), including supported version files.
 Missing managed runtimes can download automatically. By default, the selected Node version must satisfy applicable `engines.node` requirements.
@@ -203,7 +229,8 @@ lpm run build
 lpm run build --no-cache
 ```
 
-The cache key includes the command, arguments, input files, environment, runtime identity, and prerequisite identities.
+The cache key includes the command, arguments, input files, environment, Node and Bun versions, platform, and prerequisite identities.
+Neither the project's location nor the directory you run the command from affects it.
 An empty `inputs` list uses the default source and configuration patterns.
 Declare additional inputs if the build reads other files.
 
@@ -213,7 +240,8 @@ Variables loaded from project files, local secrets, and schema defaults remain c
 Include every inherited value that can change the output.
 
 A cache hit restores outputs and replays captured logs without running the task.
-The local cache is under `~/.lpm/cache/tasks/`.
+The restore stages files inside the project's `.lpm/` directory, which Git ignores. Files in a `.lpm/` directory are never task outputs, also a workspace member's and under any spelling a file system takes for `.lpm`, another letter case or a zero-width mark on HFS+ or in a Linux casefold directory. Neither are files in a `.git` directory, under any spelling Git reads as one, or in a directory Git reads as a Git directory under another name, such as a bare repository at `vendor/tool.git`, where a restored hook would run, nor the project's LPM records at its root: `lpm.lock`, `lpm-sources.json`, `lpm-agent-skills.json`, and `lpm-changes/`, which LPM writes itself. On a volume that makes short names (NTFS, FAT), that holds for their short names too, such as `LPM-SO~1.JSO` for `lpm-sources.json`, from Windows or another system, as WSL's `/mnt/c` is. A cached artifact that holds such files, or writes into such a directory in the project, counts as a cache miss, so the task runs. These checks go by names, links and what a Git directory holds, not by mounts: a mount you place inside a declared output, such as a bind mount of another directory, receives what a restore writes there, as it would from any other tool.
+The local cache is under `~/.lpm/cache/tasks/`, or `$LPM_HOME/cache/tasks/` when `LPM_HOME` is set.
 With `remoteCache.enabled`, LPM CLI also uses the hosted cache. Remote cache failures become cache misses.
 
 Use [lpm cache](/docs/packages/cache) to inspect or clear cached results.
@@ -233,6 +261,7 @@ For development servers, use [lpm dev](/docs/dev/dev) or the framework's own wat
 Watch mode uses the inputs of the scheduled tasks and ignores their declared outputs.
 Use a directory glob such as `dist/**` for a generated tree, including its directory changes.
 It also ignores `.git`, `node_modules`, `.lpm`, and common editor temporary files.
+Watch mode doesn't follow symbolic links to directories. A change counts at its real path, so a linked folder outside the project isn't watched. On Linux, a directory that LPM CLI can't read isn't watched either.
 Task configuration changes update the graph and watch scope. Restart the session after runtime-pin changes.
 
 On macOS, [periodic metadata checks](/docs/dev/task-runner#watch-mode) recover missed change notifications.
@@ -275,6 +304,7 @@ An unknown top-level command can select a script or task with the same name.
 Built-in commands take precedence. For example, [lpm test](/docs/dev/test) uses runner detection, while `lpm run test` selects the task.
 
 Use `lpm run` for task-runner flags. Arguments after a shorthand name go to the task itself.
+A shorthand reads the scripts and tasks of the current directory only. From a subdirectory, use `lpm run`, which finds the nearest project.
 If no script or task matches, shorthand tries a [project-local executable](/docs/dev/exec).
 Path-like commands use the [source-file runner](/docs/dev/exec).
 
@@ -311,7 +341,7 @@ Hidden scripts do not appear in script listings or missing-script suggestions.
 | `--changed-files-ignore-pattern <PATTERN>` | Exclude changed paths from Git-based selection. Repeatable |
 | `--test-pattern <PATTERN>` | Treat matching changed paths as test-only. Repeatable |
 | `--no-cache` | Bypass task caching |
-| `--no-env-check` | Skip schema checks and defaults |
+| `--no-env-check` | Skip value checks and schema defaults |
 | `--watch` | Repeat a finite task graph after file changes |
 
 The [global flags](/docs/commands#global-flags) include `--json`.

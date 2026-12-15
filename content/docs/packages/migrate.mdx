@@ -13,7 +13,7 @@ lpm migrate --dry-run
 lpm migrate
 ```
 
-Run the command from the directory that contains `package.json` and the source lockfile.
+Run the command from the directory that contains `package.json` and the source lockfile. Unlike `lpm install`, migration does not search parent directories for a `package.json`.
 The default flow converts the lockfile, configures `.npmrc`, installs dependencies, and runs available `build` and `test` scripts.
 
 LPM CLI works with npm, private registries, and LPM.dev Registry. Your project does not need an LPM.dev Registry account for public npm dependencies.
@@ -79,6 +79,7 @@ The command selects the most recently modified supported lockfile in the current
 For equal timestamps, the priority is `bun.lockb`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, then `package-lock.json`.
 Other detected lockfiles stay in place.
 Binary Bun conversion uses the Yarn text output from the Bun executable.
+LPM CLI gives Bun a copy of the lockfile in a private directory, runs Bun there, and does not pass Bun its credentials.
 
 | Input | Supported format |
 | --- | --- |
@@ -90,7 +91,7 @@ Binary Bun conversion uses the Yarn text output from the Bun executable.
 
 The conversion reads a fixed snapshot of the selected file. A selected `bun.lockb` does not fall back to an older `bun.lock`.
 The command reports unsupported package entries and conversion warnings.
-Review these reports before you commit the result.
+Review these reports before you commit the result. See [Files LPM CLI creates](/docs/project-files) for the files to commit.
 
 ### Input limits
 
@@ -108,13 +109,12 @@ For `bun.lockb`, the converter has a 30-second deadline, a 64 MiB output limit, 
 
 ## Converted files and installation
 
-Conversion writes a version 12 staging `lpm.lock` and, when the graph permits it, a binary `lpm.lockb` companion.
-It also adds the binary lockfile rule to `.gitattributes`.
+Conversion writes a version 12 staging `lpm.lock`.
 
 The default online [lpm install](/docs/packages/install) resolves the final package instances and writes the current version 13 TOML lockfile.
 Run migration from the workspace root. A member-directory invocation fails before conversion or backups.
 
-`--rollback` still accepts an older member-local recovery inventory.
+`--rollback` from a member directory restores the workspace root's migration. If an earlier LPM CLI release left a backup in that member, rollback uses that backup instead.
 
 At a workspace root, this install includes the root and workspace members. It runs each target's install lifecycle once.
 The online install resolves manifest requirements again and can change the imported versions and `node_modules`.
@@ -145,6 +145,42 @@ Original patch files remain in place.
 
 The `pnpm` fields remain available. For copied patches, migration updates their pnpm paths to the new patch copies.
 See [Migrating from pnpm](/docs/guides/migrating-from-pnpm) for supported translations and conflicts.
+
+### Registries the lockfile names
+
+A package from npm's registry or from LPM.dev Registry can come from any registry that your `.npmrc` routes it to.
+A package from another registry must come from that registry again. Otherwise a package with the same name on another registry could take its place.
+If LPM CLI would fetch such a package from another registry, migration stops before it writes any file. The message names each package and its registry.
+Route the registry in `.npmrc`, then run the migration again:
+
+```ini title=".npmrc"
+@corp:registry=https://npm.corp.example/
+```
+
+A package installed under an npm alias, such as `"utils": "npm:@corp/utils@^1"`, counts by the package that the alias installs.
+A dependency that a tarball URL or a Git specifier names needs no route, because LPM CLI fetches it from that URL or repository.
+A tarball that the lockfile recorded over `http` counts as coming from the same registry over `https`. A GitLab project's tarball counts as coming from a route to that GitLab's instance or group endpoint, and a GitHub Packages tarball as coming from a route to `npm.pkg.github.com`.
+
+Yarn Berry lockfiles record no registry, and Bun lockfiles record none for packages from the default registry.
+For those packages, migration reads the registries the way each tool does:
+
+| Source | Registry settings |
+| --- | --- |
+| Yarn Berry | `npmRegistryServer` and `npmScopes` in each `.yarnrc.yml` from the project directory up to the root, then in `~/.yarnrc.yml`; the nearest file wins. `YARN_NPM_REGISTRY_SERVER` overrides them. `YARN_RC_FILENAME` changes the file name. |
+| Bun | `install.registry` and `install.scopes` in the project's `bunfig.toml`, over the global `.bunfig.toml` in `$XDG_CONFIG_HOME` when that's set, otherwise in your home directory. `BUN_CONFIG_REGISTRY`, then `NPM_CONFIG_REGISTRY`, override the default registry. |
+
+Environment variables in these settings expand as each tool expands them, such as `${CORP_REGISTRY:-https://npm.corp.example}` for Yarn or `$CORP_REGISTRY` for Bun.
+Migration compares the expanded registry, but names it by its setting and file, and records only its origin in `lpm.lock`, because a value from the environment can hold a token.
+A registry that names a variable that isn't set, or a value that isn't a URL, stops the migration in the same way.
+
+`--allow-registry-change` fetches these packages from the registries that LPM CLI routes them to instead.
+In JSON output, `registry_changes` lists each of them: `from` is the URL the lockfile recorded, and `to` is the registry LPM CLI fetches the package from.
+
+If an install resolves a package at the version that the source lockfile locked, the package must have the integrity that the lockfile recorded. Otherwise the install fails before LPM CLI downloads or links any package.
+When the registry gives no integrity, or only a weaker hash, LPM CLI verifies the download against the recorded integrity instead. The new `lpm.lock` still records the integrity the registry published, which its signatures cover.
+A dependency fetched from a tarball URL must match the integrity recorded for that URL before LPM CLI extracts it.
+This holds for every install until one writes a new `lpm.lock`: the install that `lpm migrate` runs, `lpm install` after `lpm migrate --no-install` or after a failed install, and each workspace member. In a workspace, an install that doesn't cover every member, or `lpm deploy`, waits until `lpm install` from the workspace root has checked them all.
+A version fetched from a tarball URL and the same version from a registry stay two packages. A source lockfile that records two different integrities for one package version from the same source stops the migration.
 
 ### Registry configuration
 
@@ -192,19 +228,27 @@ GitHub Actions recognizes the generated file in `.github/workflows`. The other p
 lpm migrate --rollback
 ```
 
-Migration keeps `.backup` files and `.lpm-migrate-manifest.json` so rollback can restore original managed files and remove newly created ones.
-This includes converted lockfiles, prior workspace-member lockfiles, `.gitattributes`, translated manifests, copied patches, changed `.npmrc` files, and generated CI templates.
-Repeated migrations preserve the first snapshots until rollback or manual cleanup.
+Before migration changes a file, it keeps a copy in `.lpm/migrate-backup/`, which Git ignores.
+This covers converted lockfiles, prior workspace-member lockfiles, translated manifests, copied patches, changed `.npmrc` files, and generated CI templates.
+A repeated migration keeps each file's earliest copy. If you edit a file between migrations, the next migration keeps your edit as the file's copy instead, so rollback returns the file to your edit.
+When a repeated migration changes a file whose last writer LPM can't tell, such as one left by an interrupted migration or an earlier LPM CLI release, the backup keeps what that migration found beside the earliest copy, for every such migration.
+If a repeated migration fails while it writes files, it restores the files it changed and keeps the earlier backup.
+One migration or rollback runs in a project at a time; another one waits for it.
+
+Rollback restores those files and removes the files and directories migration created.
+It restores a file only while the file still holds what migration wrote. When a file changed after migration, migration stopped before it recorded what it wrote, or a migration replaced content LPM can't attribute and no later backup recorded the file again, rollback restores nothing and lists those files. For the last kind, it names the absolute path where the backup keeps each version that migrations found, newest first.
+Run `lpm migrate --rollback --force` to restore them anyway to the copies the backup keeps from before the migrations.
+A complete rollback removes `.lpm/migrate-backup/`.
 
 Rollback covers these managed files. It does not undo `node_modules`, store changes, or arbitrary files changed by install, build, or test scripts.
 After rollback, use your previous package manager to restore its dependency layout.
 
 Rollback checks the complete recovery record before it changes files. Unsafe paths, linked directories, malformed records, and unknown record versions cause an error.
-An untracked existing `.backup` file also blocks migration so the command cannot replace it.
+Backups from earlier LPM CLI releases, `.backup` files beside the originals with `.lpm-migrate-manifest.json`, are read too. They don't record what migration wrote, so restoring a file that differs from its original requires `--force`. Rollback restores each file with the permissions it had before migration; a file restored from such a backup gets the backup's own, which on macOS and Linux those releases kept owner-only.
 
 If an install or script fails, fix the reported error, then retry with `--force`.
 To restore the original managed files instead, use `--rollback`.
-Keep the backup files and manifest together until you accept the migration.
+Keep `.lpm/migrate-backup/` until you accept the migration.
 `--rollback` and `--dry-run` cannot be combined.
 
 ## Flags
@@ -212,7 +256,8 @@ Keep the backup files and manifest together until you accept the migration.
 | Flag | Effect |
 | --- | --- |
 | `--dry-run` | Check conversion and translations without project writes. |
-| `--force` | Replace an existing `lpm.lock`. |
+| `--allow-registry-change` | Fetch packages that came from a registry LPM CLI doesn't route from the registries it routes them to instead. A package at its locked version must still match the recorded integrity. |
+| `--force` | Replace an existing `lpm.lock`. With `--rollback`, also restore files that changed after the migration, files LPM can't tell it wrote, and files whose earlier content the backup keeps, each to the backup's copy. |
 | `--no-install` | Skip dependency installation. |
 | `--skip-verify` | Skip the `build` and `test` verification scripts. |
 | `--no-npmrc` | Skip project `.npmrc` configuration. |

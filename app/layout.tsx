@@ -2,11 +2,12 @@ import { RootProvider } from "fumadocs-ui/provider/next";
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import PostHogProvider from "@/components/posthog-provider";
+import { SearchPreload } from "@/components/search-preload";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import {
   appName,
-  appTagline,
+  homeOgImage,
   homeSeoDescription,
   homeSeoTitle,
   siteUrl,
@@ -35,20 +36,13 @@ export const metadata: Metadata = {
     title: homeSeoTitle,
     description: homeSeoDescription,
     url: siteUrl,
-    images: [
-      {
-        url: "/og/home",
-        width: 1200,
-        height: 630,
-        alt: `${appName} — ${appTagline}`,
-      },
-    ],
+    images: [homeOgImage],
   },
   twitter: {
     card: "summary_large_image",
     title: homeSeoTitle,
     description: homeSeoDescription,
-    images: ["/og/home"],
+    images: [homeOgImage],
   },
   verification: {
     other: {
@@ -61,7 +55,8 @@ export default function Layout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={inter.className} suppressHydrationWarning>
       <body className="flex flex-col min-h-screen">
-        <RootProvider>
+        <RootProvider search={{ preload: false }}>
+          <SearchPreload />
           <PostHogProvider>
             <SiteHeader />
             <div className="flex-1 flex flex-col">{children}</div>

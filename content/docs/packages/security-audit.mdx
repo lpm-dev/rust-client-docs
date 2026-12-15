@@ -74,11 +74,15 @@ Weaker policies can require [security approval](/docs/infra/security). An unatte
 
 Green, Amber, and Red describe static script classifications. They are separate from saved trust.
 
-- **Green:** The command matches a recognized pattern. A local delegated file still needs review before automatic execution.
+- **Green:** The command matches a recognized pattern. A local delegated file still needs review before automatic execution, and so does a package that [reaches beyond its own package](/docs/packages/approve-scripts#what-a-package-reaches). A green script that runs without an approval finds only [the recognized tools, from the packages that publish them](/docs/packages/rebuild#dependency-tools-and-script-context). A script with more than one line is never green, and neither is one with a backslash outside a `node <file>` command.
 - **Amber:** The script needs explicit approval or an advisor decision.
 - **Red:** Triage does not approve it automatically. A package with any Red phase is excluded from advisor review.
 
+Red includes scripts that start another package manager to install, rebuild, or approve builds, such as `npm install`, `pnpm -C dir add`, `deno install --allow-scripts`, `bun pm trust`, and `pnpm approve-builds`. It also includes commands that download and run a package, such as `pnpm dlx`, `npx --yes`, and `npx tool@version`, and flags or variables that turn dependency scripts back on, such as `--dangerously-allow-all-builds` or `npm_config_ignore_scripts=false`. The same checks apply inside `sh -c`, `bash -c`, `cmd /c`, and PowerShell `-Command` strings, and inside `npx -c` and `npm exec -c` commands. Commands that hide what they run, such as PowerShell `-EncodedCommand`, and scripts that unset the [nested install guard](/docs/packages/npm-compatibility#script-execution) are Red too. A plain `npx <bin>` stays Amber because it can run an installed binary. A script longer than 64 KiB is Red without being read: real lifecycle scripts are a few hundred bytes, and one that long can't be reviewed.
+
 A matching repository URL can affect the displayed label. It does not approve delegated code. Explicit package or scope trust can authorize scripts with any label.
+
+A package whose install code [reaches beyond its own package](/docs/packages/approve-scripts#what-a-package-reaches), for example by editing another package manager's script approvals, is excluded from advisor review and from `--yes` bulk approval whatever its label.
 
 ## Keep sandbox policy separate
 
@@ -97,6 +101,8 @@ lpm rebuild --strict-sandbox
 ```
 
 Platform restrictions and permitted paths differ. See [sandbox configuration](/docs/reference/lpm-toml#sandbox) and the [script configuration](/docs/reference/package-json-lpm#the-lpmscripts-block).
+
+On every platform, a sandboxed script can write only its own package's directory in the project's `.lpm/`, not other packages or LPM CLI's own state there. See [the project's `.lpm` directory](/docs/packages/rebuild#the-projects-lpm-directory). It can't write the project's `node_modules` either, beyond its own package's directory when that is installed directly there, or the project's git hooks. See [the project's `node_modules`](/docs/packages/rebuild#the-projects-node_modules) and [git hooks](/docs/packages/rebuild#git-hooks).
 
 ## Inspect source behavior
 
@@ -121,7 +127,7 @@ Behavioral tags describe capabilities and source patterns. Network access alone 
 
 Local source analysis does not upload package source. Full analysis covers files up to 4 MiB. Larger files receive samples.
 
-Each package has a 50 MiB scan budget and a 5,000-file limit. Missing inputs, unsupported syntax, or exceeded limits prevent a clean audit.
+The files a package runs have a 50 MiB scan budget and a 5,000-file limit. Its test files have a separate 12.5 MiB budget and a 1,250-file limit. Missing inputs, unsupported syntax, or exceeded limits prevent a clean audit.
 
 See [source coverage](/docs/packages/audit#source-coverage) for report fields and recovery. Disabling install-time analysis does not disable explicit audits.
 
@@ -150,6 +156,7 @@ LPM.dev Registry supplies findings for its own packages. See [audit network requ
 | Registry signatures | Check npm-compatible registry signatures and artifact integrity. Missing required evidence fails installation. | [Signature checks](/docs/packages/audit#registry-signatures) |
 | Trust policy | Reject weaker publisher evidence or loss of verified artifact provenance. | [Install trust policy](/docs/packages/install#registry-signatures-and-trust-policy) |
 | Provenance drift | Compare publisher identity with a saved approval. Changed or missing evidence can require another review. | [Script approvals](/docs/packages/approve-scripts) |
+| Provenance availability | Require verified provenance for packages in the verification scope. Under `strict`, install, script approval, and rebuild refuse a package without an attestation or whose attestation can't be fetched. | [Security baseline](/docs/infra/config#set-a-stricter-security-baseline) |
 | Typosquat guard | Detect suspicious new direct dependency names without a network request. | [Typosquat policy](/docs/reference/lpm-toml#typosquat-policy) |
 | LPM Firewall | Check selected public npm versions against package verdicts. `monitor` warns and `enforce` blocks according to policy. | [Firewall for npm](/docs/guides/firewall) |
 

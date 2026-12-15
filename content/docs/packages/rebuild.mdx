@@ -33,6 +33,8 @@ lpm rebuild
 
 Explicit untrusted selections require signed authorization. `--all` and package names do not bypass that requirement.
 
+The command acts on the nearest directory with a `package.json`, as [lpm install](/docs/packages/install#project-discovery) does. From a subdirectory, it prints the directory it chose.
+
 ## Examples
 
 ```bash
@@ -103,13 +105,18 @@ The machine's authorized security policy can reject weaker requests.
 | `triage` | Trusted packages plus green scripts eligible for automatic execution |
 | `allow` | All packages with executable install scripts |
 
-Local JavaScript delegates still require approval, even when their static classification is green.
+Local JavaScript delegates still require approval, even when their static classification is green. So do green packages whose install code [reaches beyond the package](/docs/packages/approve-scripts#what-a-package-reaches), such as a `node-gyp rebuild` whose `binding.gyp` runs `bun install`, or a `tsc` that a dependency other than `typescript` would supply.
 
 Manage individual approvals with [lpm approve-scripts](/docs/packages/approve-scripts). Manage scopes with [lpm trust lifecycle-scope](/docs/packages/trust#lpm-trust-lifecycle-scope).
 
 Rich approvals bind the package to its recorded integrity and script hash. Changed scripts can invalidate an approval. Legacy name-only approvals produce a migration warning.
 
 `force-security-floor = true` suspends persistent package approvals. An authorized one-run policy override can still permit explicit execution.
+
+Under `[sigstore] availability = "strict"`, a rebuild meets the same requirement as an install from the lockfile.
+A registry package in the verification scope runs its scripts only when `lpm.lock` holds verified provenance for its exact bytes. The scope is every approved package, including one approved without provenance, or, under `scope = "all"`, every package the rebuild runs, however it comes to run.
+Otherwise the rebuild stops before it runs anything and names the package. An install that records the evidence, or `availability = "best-effort"`, lets it run.
+An offline install's builds meet the same requirement.
 
 ### Explicit package names
 
@@ -148,11 +155,31 @@ Project capability changes require their own authorization. A script-policy gran
 
 Dry runs retain policy and authorization checks. They skip execution, engine enforcement, and sandbox or native-cache preparation.
 
+A dry run does not ask for the approval that `--no-sandbox` or a weaker sandbox mode needs, because it starts no script. It names that approval and the command that grants it, so the run itself does not stop at a prompt you did not expect.
+
 ## Dependency tools and script context
 
 With the default store, each dependency script first finds executables from its own dependencies and peers. Project executables and the inherited `PATH` follow.
 
 If a project tool has the same executable name, this selection preserves the dependency's tool version.
+
+A package that runs on its green label alone, without an approval, gets a narrower `PATH`. The label says what the command's text is, not which package answers to its name. The script finds only the executables of the registry packages that publish these tools, and then the inherited `PATH`:
+
+| Command | Package |
+| --- | --- |
+| `node-gyp` | `node-gyp` |
+| `node-gyp-build` | `node-gyp-build` |
+| `node-gyp-build-optional-packages` | `node-gyp-build-optional-packages` |
+| `electron-rebuild` | `@electron/rebuild` or `electron-rebuild` |
+| `tsc` | `typescript` |
+| `prisma` | `prisma` |
+| `husky` | `husky` |
+
+LPM CLI takes the package from the script package's own dependencies, or else from the project's. A package installed from a tarball URL, a git repository, or a directory doesn't count, whatever its name. A tool's name comes only from its own package. That package's other executables are there too, such as `node-gyp-build-test`.
+
+No other package's executable is on that `PATH`, and neither is the project's `node_modules/.bin`. From the inherited `PATH`, LPM CLI keeps the absolute directories that are not under a `node_modules` directory or the project's `.lpm/` directory. The project's own directories stay, such as a Python environment kept in the project. On Windows, the script's shell does not look for a command in the package's own directory. If a script fails there because it needs another dependency's tool, approve the package with [lpm approve-scripts](/docs/packages/approve-scripts). An approved package runs with the full `PATH` described above.
+
+If no package supplies `node-gyp` and npm is installed beside `node`, an approved script finds npm's `node-gyp` after every package's executables and before the inherited `PATH`. The script also gets `npm_config_node_gyp`, which build tools such as node-pre-gyp read. A script that runs on its green label gets both only when its command leads to `node-gyp`. A `node` inside a package does not count: LPM CLI looks beside the first `node` on the inherited `PATH` entries that are outside every `node_modules` directory.
 
 The sandbox permits reads from those installed dependencies. These read grants do not permit writes to dependency tools or their helper packages.
 
@@ -229,13 +256,42 @@ Weaker modes require signed authorization. `--no-sandbox` conflicts with strict 
 
 A clean diagnostic run does not prove that a strict sandbox run will succeed.
 
+### The project's `.lpm` directory
+
+The project's `.lpm/` directory holds LPM CLI's own state, such as certificates, env sync state, tunnel captures, and recovery backups.
+Its package directories, `.lpm/wrappers/` and `.lpm/hoisted/nested/`, hold installed packages of the isolated and hoisted layouts. Sandboxed scripts can read them, and a script can write only its own package's directory there, not another package's. With the default `readProject: "narrow"`, those are also the only parts of `.lpm/` that scripts can read.
+A `package.json > lpm.scripts.sandboxWriteDirs` entry inside `.lpm` or above the project is rejected. On Linux, scripts don't run when a directory they can write, or a mount below one, shows `.lpm`, the LPM home or the repository's git directory (a worktree's common one included) under another path, as a bind mount can, or when the mount table can't be read to check that. An NFS mount counts by the server directory its source names, so a bind of a directory in that state, or a mount of the same server with other options, is refused too.
+Scripts can write `~/.cache`, `~/.npm`, and `~/.node-gyp`, so a project inside one of them can't run dependency scripts in the sandbox: LPM CLI refuses them until you move the project.
+For the same reason, scripts don't run in the sandbox while `LPM_HOME` is inside `~/.cache`, `~/.node-gyp`, `~/.npm`, or `~/.nvm/versions`. The LPM home holds the package store, the local certificate authority's key, and credentials kept in files. LPM CLI refuses the scripts until you move `LPM_HOME`, and [`lpm doctor`](/docs/infra/doctor) reports `sandbox_lpm_home_reachable`.
+
+### The project's `node_modules`
+
+Scripts can't write the project's `node_modules`. LPM CLI runs the commands in `node_modules/.bin` and follows the package links there outside the sandbox, so a script that could change them could run code outside the sandbox. A package installed directly in `node_modules`, as with the hoisted linker and `LPM_STORE_VERSION=v1`, can write only its own directory there, not `.bin` or another package. The one exception is `@prisma/client` installed that way: its install script can write `node_modules/.prisma`, where `prisma generate` puts the client.
+
+### Git hooks
+
+Dependency scripts can't write the project's `.husky` directory, because git runs the hooks there outside the sandbox on your next commit. No dependency needs to: husky 5 and later set hooks up from the project's own `prepare` script, which LPM CLI runs without the sandbox.
+
+### The clipboard
+
+On macOS, scripts can't read or change the clipboard. It may hold a password you just copied, or the command you're about to paste into a shell.
+
+### The Keychain
+
+On macOS, scripts can't reach the Keychain. A script can't read your env values, your registry tokens, or other Keychain items, even through another program. Keychain files (`.keychain`, `.keychain-db`, in any case) are unreadable anywhere a script could otherwise read, such as its temporary directory, except the system's own, and scripts can't rename them. LPM CLI recognizes keychain files by those names, so a keychain file saved under another name isn't covered. An `lpm env` command inside a script fails and says that the sandbox closed the Keychain.
+The system's trusted root certificates stay readable, so scripts can still make HTTPS requests.
+
 ### Project reads and environment variables
 
 By default, `readProject: "narrow"` permits dependency directories, package manifests, lockfiles, and root `tsconfig*.json` files.
 
 Builds also retain access to their package files and permitted toolchain, cache, and writable locations. Other project source files require a read grant.
 
-Approved `readProject: "full"` permits the entire project tree, including project secrets. It does not grant access to credentials outside the project.
+On Windows, scripts can read the directories on `PATH`, each with everything below it. An entry that isn't an absolute path, that holds the project, your home directory, or the LPM home, or that is in the project's `.lpm/` directory, gets no access, so keep tools that scripts run in a directory of their own.
+
+On Windows, a package's scripts run in one AppContainer per project. Each run grants it the access the run needs and takes back what an earlier run had and this one doesn't, so its access doesn't build up. When a package leaves the project, `lpm uninstall` takes its access back and removes its AppContainer; `lpm cache clean` does the same for projects that no longer exist, and for a package whose access `lpm uninstall` couldn't remove. Earlier versions created an AppContainer for every run and left its access entries behind; the first run in this version removes those from the directories it grants, once.
+
+Approved `readProject: "full"` permits the entire project tree, including project secrets and the project's `.lpm/` directory, which holds local certificates and tunnel captures. It does not grant access to credentials outside the project.
 
 The baseline environment contains operating-system, user, locale, terminal, path, and CI values. Other names require `passEnv` and authorization:
 
@@ -270,11 +326,13 @@ Linux and Windows inspect existing secret files before execution. This protectio
 
 Ctrl+C and SIGTERM cancel active scripts. Interrupted builds do not receive successful build markers.
 
-Linux prevents sandboxed scripts from creating separate process groups. Windows uses a Job Object to contain descendants.
+When a script exits, times out, or is cancelled, LPM CLI ends every process it started:
 
-On macOS, detached or reparented native child processes can survive completion or cancellation. Their filesystem and network restrictions remain active.
+- Linux keeps them in the script's process group.
+- macOS finds each one by the sandbox it inherited, including a process that left its session and was adopted by `launchd`. It stops them all before ending any, so a script that keeps starting processes can't outpace it. If some still can't be ended, the script fails. A script can signal only its own processes.
+- Windows contains them in a Job Object.
 
-For complete process-lifetime isolation, use a disposable virtual machine or container.
+On Linux, scripts can connect to Unix sockets, which install tools use to talk to each other. That includes local services that start programs on request, such as the systemd user manager or a Docker daemon you can use, and a program one of them starts runs outside the sandbox, with network access even in strict mode. For complete process-lifetime isolation, use a disposable virtual machine or container.
 
 ## `--deny-all`
 
@@ -295,11 +353,25 @@ lpm rebuild --dry-run --json
 lpm rebuild --json > rebuild.json
 ```
 
-Dry-run reports contain `success`, `dry_run`, `count`, and `packages`. Each package includes its name, version, scripts, and trust status.
+Dry-run reports contain `success`, `dry_run`, `count`, `packages`, and `approvals_required`. Each package includes its name, version, scripts, and trust status. `approvals_required` lists each approval the run itself needs and the dry run did not ask for, with `message`, `requested_scopes`, `project_root`, and `suggested_command`. It is empty when the run needs none.
 
-Live reports contain `success`, `built`, `failed`, and `build_cache` metrics. Security posture fields appear when a security floor or suppression needs reporting.
+Live reports contain `success`, `built`, `failed`, `failures`, and `build_cache` metrics. Security posture fields appear when a security floor or suppression needs reporting.
 
 `built` counts packages whose scripts completed successfully in this invocation. Cache reuse has separate metrics.
+
+`failures` has one entry for each package that failed:
+
+```json
+{
+  "name": "bufferutil",
+  "version": "4.0.9",
+  "script": "install",
+  "reason": "exit code 1",
+  "hints": []
+}
+```
+
+`script` is the lifecycle script that failed. It is `null` when the build stopped outside its scripts, for example when the package directory is missing. `hints` holds the notes that the terminal output prints under a failed package. LPM CLI also writes one line for each failure to stderr.
 
 Script output goes to stderr. Stdout contains one JSON report, including when a script fails. Failed builds report `success: false` and exit `1`.
 

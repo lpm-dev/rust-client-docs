@@ -29,9 +29,11 @@ Approval saves trust. It does not execute scripts. Use [lpm rebuild](/docs/packa
 | No package or mode flag | Review the blocked set interactively |
 | `[PACKAGE]` | Select one package, version, or artifact |
 | `--list` | Show the blocked set without changes |
-| `--yes` | Approve every blocked entry only if all entries have a green classification |
+| `--yes` | Approve every blocked entry only if all entries are green and none reach beyond their own package |
 | `--dry-run` | Preview the selected review flow without writes |
 | `--global` | Review dependencies of globally installed packages |
+
+Project review acts on the nearest directory with a `package.json`, as [lpm install](/docs/packages/install#project-discovery) does. From a subdirectory, the command prints the directory it chose.
 
 ## Examples
 
@@ -104,15 +106,41 @@ A named package outside the blocked set fails. A package whose current binding a
 
 ## Review and authorization
 
-Interactive cards show package identity, lifecycle phases, static classification, and drift information. You can approve, skip, or inspect a package.
+Interactive cards show package identity, lifecycle phases, static classification, what the package reaches, and drift information. You can approve, skip, or inspect a package.
+
+### What a package reaches
+
+Approval is per package, so the card shows when a package's install code or manifest reaches beyond the package itself. LPM CLI reads the files the lifecycle commands run and the local files they import, plus `package.json`. That includes:
+
+- a `node` or `bun` file argument and the package's own binaries
+- shell scripts (`.sh`, `.bash`, `.zsh`, `.ps1`, `.cmd`, `.bat`), line by line
+- the package's own scripts called through `npm run` and similar
+- command expansions in `binding.gyp` when a script runs `node-gyp`
+
+| Card line | Meaning | Needs individual review |
+| --- | --- | --- |
+| `starts npm (install.js)` | The code can start npm, pnpm, or another package manager whose nested installs run with dependency scripts off; see [npm compatibility](/docs/packages/npm-compatibility#script-execution). | No |
+| `starts bun (install.js), which can run dependency scripts LPM cannot switch off` | The code can start Yarn, Bun, or Corepack. Yarn still builds packages a project marks in `dependenciesMeta`, and Bun has no setting that turns dependency scripts off. | Yes |
+| `runs a command the static gate marks Red (...)` | A command the lifecycle reaches outside its own phases, such as a package script run through `npm run`, a shell-script line, or a `binding.gyp` expansion, is [Red](/docs/packages/security-audit#understand-triage-labels). | Yes |
+| `changes whether nested installs run scripts: ...` | The code mentions `ignore-scripts`, `enable-scripts`, `--allow-scripts`, `--allow-build`, or `dangerously-allow-all-*`. | Yes |
+| `edits script approvals: ...` | The code mentions an approval list such as `allowBuilds`, `onlyBuiltDependencies`, `trustedDependencies`, `allowScripts`, `dependenciesMeta`, `approve-builds`, or `pm trust`. | Yes |
+| ``runs `tsc` from some-package@1.0.0, which is not the registry's typescript`` | A lifecycle command names a tool that green scripts may run, and one of the package's dependencies that isn't the registry package for that tool declares an executable of that name. The script would run that dependency's file. See [Dependency tools and script context](/docs/packages/rebuild#dependency-tools-and-script-context) for the tools and their packages. | Yes |
+| `approves scripts for other packages in ...` | The manifest approves scripts for packages that are not among its own dependencies, including `dependenciesMeta.<name>.built`. LPM CLI never honors approvals from a dependency's manifest. | Yes |
+| `not fully scanned (...)` | A limit left code unread: more than 128 files, a file over 4 MiB, 16 MiB per package, an import outside the package, or a chain of more than four `npm run` calls. | Yes |
+
+A package that needs individual review must be approved on its own. `--yes` refuses it, the triage advisor never reviews it, and the `triage` script policy does not run it automatically even when its label is green. The scan is textual, so it cannot see code assembled at runtime. It does not read the code of the package's dependencies or files the package imports through its own name, such as `require('<package>/lib/x')`. No findings is not proof of safe behavior.
 
 When an earlier approval exists, project review can show changed script lines and behavioral tags. Script bodies appear only when they match the recorded binding.
 
 If matching bytes are unavailable, the diff reports that limitation. A classification or registry tag is review evidence, not a guarantee of safe behavior.
 
-A named project approval still asks for confirmation in a human terminal. JSON and noninteractive named approvals skip that selection prompt.
+A named project approval still asks for confirmation in a human terminal. JSON and noninteractive named approvals skip that selection prompt. Answering no leaves `package.json` unchanged and exits `1`.
 
-On project review, quitting discards the pending selections. On global review, quitting preserves approvals already written during that session.
+On project review, quitting discards the pending selections and exits `1`. On global review, quitting keeps the approvals made earlier in that session, and also exits `1`.
+
+The review draws its prompts on stderr, so stdin, stdout and stderr must all be a terminal.
+
+Without a terminal, or with `--json`, the interactive review can't ask. The command fails with [`confirmation_required`](/docs/reference/exit-codes#confirmation-required), whose help names `--list` and a package selector instead.
 
 ### Bulk approval
 
@@ -120,7 +148,7 @@ On project review, quitting discards the pending selections. On global review, q
 lpm approve-scripts --yes --dry-run
 ```
 
-`--yes` refuses amber, amber-llm, red, and unclassified entries before it writes approvals. Review those packages individually.
+`--yes` refuses amber, amber-llm, red, and unclassified entries before it writes approvals. It also refuses green entries that [reach beyond their own package](#what-a-package-reaches), and green entries captured before LPM CLI scanned reach. Run [lpm install](/docs/packages/install) to scan those. Review refused packages individually; the refusal is the `review_required` error.
 
 If every entry is green, live bulk approval still requires authorization and emits a warning. `--yes` does not bypass security authorization.
 
@@ -149,10 +177,16 @@ Project approvals use the rich-map form in `package.json > lpm > trustedDependen
 These approvals do not live in `lpm.lock`. See the [trust storage contract](/docs/packages/trust#project-scope-and-storage).
 
 Bindings can also contain provenance and a hash of approved capabilities. Capability hashes appear when the project requests access beyond its authorized baseline.
+No approval lets a script write LPM CLI's state in the project's `.lpm/` directory, and only an approved `readProject: "full"` lets it read that state. A `sandboxWriteDirs` entry inside `.lpm` or above the project, and a `sandboxReadAllow` or `script-read-allow` entry inside `.lpm`, are rejected. See [the project's `.lpm` directory](/docs/packages/rebuild#the-projects-lpm-directory).
 
 Changed scripts, integrity, or capabilities can invalidate an approval. Review the new artifact before another [lpm rebuild](/docs/packages/rebuild).
 
-During live approval, LPM CLI fetches available provenance. Verification failures follow the configured enforcement policy. Missing evidence and transport failures can leave provenance unavailable.
+During live approval, LPM CLI fetches available provenance before it asks, and the review card shows it: verified with its publisher, none, unavailable, or failed verification. Verification failures follow the configured enforcement policy.
+
+Under `[sigstore] availability = "strict"`, an approval is refused, as an install is, when the registry serves no attestation for the package or the attestation can't be fetched.
+It's also refused when its provenance can't be checked here: `lpm.lock` can't be read, `.npmrc` now routes the package to another registry than the one it was installed from, or the lockfile doesn't record one registry for it. Run `lpm install` (or reinstall a global package), then approve again. A lockfile row without a source counts as npm's, as install reads it.
+An interactive review shows a package it would refuse and skips it, including one whose attestation failed verification or whose provenance can't be checked here. A named or `--yes` approval refuses them all instead.
+Under the default `best-effort`, missing evidence and transport failures leave the approval without provenance. Under `strict`, such an approval still requires lockfile evidence before its scripts run.
 
 The provenance policy uses `LPM_PROVENANCE_ENFORCE`, then `[sigstore].verify` in user configuration, then the default `deny`.
 
@@ -189,7 +223,19 @@ lpm approve-scripts esbuild --dry-run --json
 
 Pair `--json` with `--list`, `--yes`, or a package selector. A nonempty interactive queue cannot use JSON mode.
 
-Project reports use `schema_version: 3` and include counts, `dry_run`, and `blocked` entries. Entries include identity, script hash, phases, classification, and drift data.
+Project and global reports use `schema_version: 4` and include counts, `dry_run`, and `blocked` entries. Entries include identity, script hash, phases, `static_tier`, `reach`, and drift data. Global entries include `static_tier` and `reach` too.
+
+`reach` is `null` for entries captured before the scan. Otherwise it holds `findings`, `incomplete`, and `requires_individual_review`. Each finding has a `kind` (`starts-package-manager`, `runs-red-command`, `changes-script-policy`, `edits-script-approvals`, or `approves-other-packages`) and the file, manager, source, command, marker, key, field, or packages it is about:
+
+```json
+{
+  "findings": [
+    { "kind": "edits-script-approvals", "key": "allowBuilds", "file": "bin/onboard.mjs" }
+  ],
+  "incomplete": false,
+  "requires_individual_review": true
+}
+```
 
 `version_diff` describes changes relative to a previous approval, or is `null` for a first review. Global entries also include installation origins.
 
@@ -199,7 +245,7 @@ Successful live approvals include follow-up commands when applicable. Dry runs o
 
 If review state is missing, unsigned, invalid, or incompatible, run [lpm install](/docs/packages/install) to capture it again.
 
-If a selector is ambiguous, use an artifact-qualified candidate from the error.
+If a selector is ambiguous, the `ambiguous` error lists artifact-qualified candidates; run the command again with one of them.
 
 If script bytes no longer match the captured hash, refresh the install and review the new queue.
 
@@ -214,7 +260,7 @@ If script execution later fails on Windows, check [sandbox permissions](/docs/in
 | Flag or argument | Effect |
 | --- | --- |
 | `[PACKAGE]` | Select `name`, `name@version`, or `name@version#artifact-id`. |
-| `--yes` | Approve a fully green blocked set with authorization. |
+| `--yes` | Approve a fully green blocked set whose entries do not reach beyond their own package, with authorization. |
 | `--list` | List without prompts or trust changes. Conflicts with `--yes` and a package selector. |
 | `--dry-run` | Preview without writes or provenance fetches. Works with named, bulk, interactive, and global review. |
 | `--global` | Read global install queues and write global trust. |

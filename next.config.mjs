@@ -1,6 +1,5 @@
 import { createMDX } from "fumadocs-mdx/next";
-
-const withMDX = createMDX();
+import { PHASE_PRODUCTION_SERVER } from "next/constants.js";
 
 // Captured when `next build` evaluates this config. The value is then inlined
 // into `process.env.BUILD_TIME` everywhere it's read (sitemap, etc.). If
@@ -32,7 +31,6 @@ async function resolveCliVersion() {
   }
 }
 
-const RESOLVED_CLI_VERSION = await resolveCliVersion();
 const ONE_DAY_SECONDS = 60 * 60 * 24;
 const HTML_CACHE_CONTROL = `public, max-age=0, s-maxage=${ONE_DAY_SECONDS}, stale-while-revalidate=${ONE_DAY_SECONDS}`;
 const CONTENT_SECURITY_POLICY = [
@@ -72,6 +70,15 @@ const NON_INDEXABLE_API_PATHS = [
   "/api/search",
   "/openapi.json",
 ];
+// Next's own trailing-slash redirect, minus the PostHog proxy at /a. PostHog
+// sends events and flag requests to slash-terminated paths such as
+// /a/i/v0/e/, and a redirect there doubles each request and leaves the
+// event to depend on the browser resending its body.
+const TRAILING_SLASH_REDIRECT = {
+  source: "/:path((?!a(?:/|$)).+)/",
+  destination: "/:path",
+  permanent: true,
+};
 const INSTALLER_URL =
   "https://raw.githubusercontent.com/lpm-dev/rust-client/main/install.sh";
 const INSTALLER_REDIRECTS = ["/install", "/install.sh"].map((source) => ({
@@ -80,6 +87,7 @@ const INSTALLER_REDIRECTS = ["/install", "/install.sh"].map((source) => ({
   permanent: false,
 }));
 const LEGACY_DOCS_REDIRECTS = [
+  ["/docs/packages/ci", "/docs/packages/install"],
   ["/docs/reference/lockb-format", "/docs/reference/lockfile-format"],
   ["/docs/packages/free-distribution", "/docs/packages/package-distribution"],
   ["/docs/configuration/config-toml", "/docs/reference/config-toml"],
@@ -98,12 +106,12 @@ const config = {
   compress: false,
   poweredByHeader: false,
   reactStrictMode: true,
-  env: {
-    BUILD_TIME: RESOLVED_BUILD_TIME,
-    LPM_CLI_VERSION: RESOLVED_CLI_VERSION,
-  },
+  skipTrailingSlashRedirect: true,
+  // The extensions Fumadocs sets, so the server phase, which skips it, agrees.
+  pageExtensions: ["mdx", "md", "jsx", "js", "tsx", "ts"],
   async redirects() {
     return [
+      TRAILING_SLASH_REDIRECT,
       ...INSTALLER_REDIRECTS,
       ...LEGACY_DOCS_REDIRECTS.flatMap(([source, destination]) => [
         { source, destination, permanent: true },
@@ -180,16 +188,39 @@ const config = {
   },
 };
 
-const baseConfig = withMDX(config);
+/**
+ * The custom server loads this file again when it starts. Only `next build`
+ * and `next dev` compile the docs and fix values into the bundles, so the
+ * server phase skips Fumadocs, whose generator writes files the server user
+ * can't, and the GitHub release lookup.
+ *
+ * @param {string} phase
+ * @param {{ defaultConfig: object }} context
+ * @returns {Promise<import("next").NextConfig>}
+ */
+export default async function nextConfig(phase, context) {
+  if (phase === PHASE_PRODUCTION_SERVER) return config;
 
-let finalConfig = baseConfig;
-if (process.env.POSTHOG_PERSONAL_API_KEY && process.env.POSTHOG_PROJECT_ID) {
+  const withMDX = createMDX();
+  const baseConfig = withMDX({
+    ...config,
+    env: {
+      BUILD_TIME: RESOLVED_BUILD_TIME,
+      LPM_CLI_VERSION: await resolveCliVersion(),
+    },
+  });
+  if (
+    !process.env.POSTHOG_PERSONAL_API_KEY ||
+    !process.env.POSTHOG_PROJECT_ID
+  ) {
+    return baseConfig;
+  }
   const { withPostHogConfig } = await import("@posthog/nextjs-config");
-  finalConfig = withPostHogConfig(baseConfig, {
+  // withPostHogConfig returns a config function for Next to call, and this
+  // function has to give Next the config itself.
+  return withPostHogConfig(baseConfig, {
     personalApiKey: process.env.POSTHOG_PERSONAL_API_KEY,
     projectId: process.env.POSTHOG_PROJECT_ID,
     host: process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://eu.i.posthog.com",
-  });
+  })(phase, context);
 }
-
-export default finalConfig;

@@ -28,6 +28,8 @@ lpm publish --npm --dry-run --ignore-scripts
 lpm publish --npm --yes
 ```
 
+From a subdirectory, `lpm publish` uses the nearest directory with a `package.json`, as [`lpm install`](/docs/packages/install#project-discovery) does, and prints the directory it chose.
+
 The package needs a name and a valid semantic version. `package.json > private: true` prevents publication to every registry, including preview modes. This field differs from private distribution on LPM.dev Registry.
 
 For workspace-wide publication, use [`lpm release publish`](/docs/packages/release).
@@ -143,7 +145,7 @@ lpm publish --npm --yes
 
 The directory must remain inside the source package. Absolute paths and parent traversal are rejected.
 
-The selected directory supplies the artifact name, version, and files. Lifecycle scripts run from the source package. The source package's publish and provenance configuration remains authoritative. A private source package still blocks publication.
+The selected directory supplies the artifact name, version, and files, including the authored skills in its own `lpm-skills/`. Lifecycle scripts run from the source package. The source package's publish and provenance configuration remains authoritative. A private source package still blocks publication.
 
 ## Select targets and names
 
@@ -158,6 +160,8 @@ CLI targets run in this order: LPM.dev Registry, npm, GitHub Packages, GitLab, t
 Custom endpoints require HTTPS. HTTP is accepted only for loopback development registries, such as `http://127.0.0.1:4873`. URLs cannot contain credentials, a query, or a fragment.
 
 The global `--registry` selects the LPM.dev Registry endpoint. `--publish-registry` selects a custom npm-compatible target.
+
+A command line that can't work in any project exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error before lifecycle scripts run: a `--publish-registry` URL that can't be a publish registry, `--min-score` or `--wait` with target flags that leave out LPM.dev Registry, and `--provenance-file` with `--lpm`. When `lpm.json` selects the targets instead, the same conflicts fail with `publish`.
 
 ## Preview modes
 
@@ -182,7 +186,7 @@ Publishing can run six scripts from `package.json`:
 2. `postpack` after packing.
 3. `publish` and `postpublish` after successful publication or dry-run preparation.
 
-`--check` skips all lifecycle scripts. For a real publish or dry run, `--yes` authorizes them and `--ignore-scripts` skips them. Non-interactive and JSON commands require one of these choices when scripts exist.
+`--check` skips all lifecycle scripts. For a real publish or dry run, `--yes` authorizes them and `--ignore-scripts` skips them. Non-interactive and JSON commands require one of these choices when scripts exist. Without one, no script runs and the command fails with [`confirmation_required`](/docs/reference/exit-codes#confirmation-required).
 
 ```bash
 lpm publish --npm --dry-run --yes --json
@@ -208,19 +212,59 @@ See [Swift package publication](/docs/packages/swift-package-registry#publish-a-
 
 ## Package contents and validation
 
-The package's `files` list controls explicit inclusion. Without it, LPM CLI excludes project-local `.lpm` state except direct authored `.lpm/skills/*.md` candidates. Installed dependency skill sets remain excluded, including with an explicit `files` list.
+The package's `files` list controls explicit inclusion. `package.json`, README and license files, and the `main`, `browser`, and `bin` entrypoints enter the archive in every case. Each entrypoint must name its file, and every directory on its path, as the directory above lists it. An entrypoint that reaches one by another spelling the file system resolves, such as another letter case (`INDEX.JS` for `index.js`), another Unicode form of an accented letter, or an NTFS short name (`ENV~1.LOC` for `.env.local`, `LPM~1` for `.lpm`), stops the publish: a file system that compares names exactly, as Linux does, finds nothing under that name, and the exclusions and secret checks below read names as listed. A root `package.json`, `lpm.json` or `lpm.config.json` stored under another spelling the file system takes for it, such as `LPM.json` on a case-insensitive file system or a name with a zero-width mark on HFS+ or in a Linux casefold directory, ships under its own name whether or not `files` lists it, so `main`, `browser`, `bin`, `module`, `types`, `exports` and `imports` must name it that way (`lpm.json`): naming it as stored stops the publish, and so does a `main` that Node completes to it with an extension, such as `./LPM`, and so does an `exports` or `imports` pattern that can reach it, such as `./*.json`, until the file is renamed to `lpm.json`. A target's query or fragment (`?…`, `#…`) isn't part of the file it names. A file selected by its own name is judged by that name, as a copy of it would be. Without `files`, each directory's `.npmignore`, or else its `.gitignore`, excludes files. Symbolic links are never packed.
 
-Authored skills receive format and security checks for every target. `--allow-secrets` does not bypass skill validation. For LPM.dev Registry, preparation can add `.lpm/skills` to an explicit `files` list. A real publish can save that change to the manifest.
+Some paths never enter the archive, even when `files` or an entrypoint names them:
+
+| Paths | Location |
+| --- | --- |
+| `.lpm` and `.git`, as directories or files, and `.git` under any spelling Git reads as one, such as `.git.` or `git~1`; `node_modules/` outside [bundled dependencies](#bundled-dependencies) | Any depth, bundled dependencies included |
+| The [LPM home](/docs/project-files#the-lpm-home), `~/.lpm` or the directory that `LPM_HOME` names | Anywhere in the package, under any name. A package directory that is the LPM home is refused. |
+| `.npmrc`, `.npmignore`, and `.gitignore` | Any depth |
+| `lpm.lock`, `lpm-changes/`, `lpm-sources.json`, and `lpm-agent-skills.json` | Package root. These committed files describe the project, not the package. |
+| `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, and `bun.lockb` | Package root |
+
+Credential files match by name at any depth. Their names, and those in the table above, match regardless of letter case, including letters such as `ſ`, `ẞ`, and the Kelvin sign `K`, which APFS reads as `s`, `ss`, and `k`, and regardless of the characters HFS+ and Linux casefold directories leave out of names, such as zero-width marks:
+
+- `.env` and `.env.<name>` files, except templates whose name ends in `.example`, `.sample`, `.template`, `.defaults`, or `.vault`, such as `.env.production.example`
+- `.envrc`, `.netrc`, `_netrc`, `.pgpass`, `.pypirc`, and `.git-credentials`
+- SSH private keys: `id_rsa`, `id_dsa`, `id_ecdsa`, and `id_ed25519`
+- Cloud keys: `credentials.json`, `service-account.json`, and `gcloud-key.json`
+
+Without `files`, publication leaves credential files out. If `files` selects one, the secret scan stops the publish and names the file.
+
+`--check` and `--dry-run` list every archive file with its size. Their JSON output adds `tarball_files`, an array of `path` and `size` entries.
+
+Authored [package skills](/docs/packages/skills#publish-package-guidance) in `lpm-skills/` receive format and security checks for every target. Only valid skill files ship, at `lpm-skills/` in the archive, whatever `files` lists. Publication does not edit `package.json > files`. `--allow-secrets` does not bypass skill validation.
+A blocking finding or a warning stops the publish, except five warnings that ordinary code samples match, such as `python-process-execution`. The publish shows those and continues. See [Security scan rules](/docs/reference/ai-agent-skills#security-scan-rules).
+
+[Skill directories](/docs/packages/skills#publish-skill-directories) in `skills/<name>/` ship as `files` selects them. They never stop a publish. For an LPM.dev Registry target, the publish warns about each directory that review will not approve as it is. It warns about each problem that `lpm skills validate` reports for a directory, such as a structural problem, a blocking finding, or `hooks`. It also warns about each directory over the [review limits](/docs/packages/skills#review-limits-for-skill-directories) of 128 KiB per directory and 512 KiB per release. JSON output lists these warnings in the target's `warnings` array.
+
+A root `lpm.json` ships even when `files` omits it. The published copy leaves out `vault` and `vaultSync`, which identify the author's env and its sync state. If `envSchema` uses `extends` or overrides, the published copy holds the resolved schema. Other keys ship unchanged.
 
 LPM CLI rewrites publishable `workspace:` and `catalog:` dependencies inside the archive. It also applies target-specific package names there. These changes leave the source manifest unchanged.
 
-The final artifact for every target receives a secret scan. This includes bundled dependencies and explicitly included files that Git ignores. `--allow-secrets` skips this scan for one invocation.
+The final artifact for every target receives a secret scan, which finds API keys, tokens, and private keys in PEM, OpenSSH, SSH2, PuTTY, and PGP form. This includes bundled dependencies and explicitly included files that Git ignores. The scan reads the whole of JavaScript and TypeScript files; `.json`, `.yml`, `.yaml`, `.toml`, `.cfg`, `.conf`, `.ini`, and `.env` files; shell scripts; Python, Ruby, Rust, Go, Java, Kotlin, and Swift sources; `.md`, `.txt`, and `.xml` files; private-key files (`.pem`, `.key`, `.p8`, `.pk8`, `.ppk`); files whose names start with `.env` or end in `rc`; files under a `private`, `secrets`, `.secrets`, `credentials`, or `.credentials` directory; and files without an extension, such as `bin/` scripts. It checks the first 64 KiB of every other file for a private key, so a key file stops the publish whatever its name. A file without an extension whose content is binary, such as a prebuilt native executable, is checked that way instead of being read as text. `--allow-secrets` skips this scan for one invocation, including the credential-file check.
 
-LPM.dev Registry targets also receive a local quality score. `--min-score <N>` requires that target and accepts 0 through 100. The local score excludes checks that require server data. See [`lpm quality`](/docs/packages/quality).
+LPM.dev Registry targets also run the quality checks that read the archive, on the exact tarball LPM.dev Registry receives. LPM.dev Registry runs the same checks after the upload. The results agree when your LPM CLI is the version LPM.dev Registry runs. A publish shows the archive points and warns for each check that lost points. `--check` lists every check with how to earn its points; checks that need Registry data show as checked by LPM.dev Registry after publish. A JavaScript source package, one that [`lpm add`](/docs/packages/add) copies into a project, is scored with the [source-package rubric](/docs/packages/source-packages#quality-score), which reads the files that `lpm add` copies instead of entry points.
+
+`--min-score <N>` requires an LPM.dev Registry target and accepts 0 through 100. It compares N with the archive points as a share of the points the archive checks are worth, rounded down, so 79.5% fails `--min-score 80`. See [`lpm quality`](/docs/packages/quality).
 
 For LPM.dev Registry, `lpm.config.json > type` accepts `package` or `source`. If omitted, the registry infers the classification. Any valid `lpm.config.json` still activates the configured [`lpm add`](/docs/packages/add) workflow.
 
 If published skills match the previous release semantically, LPM.dev Registry returns a review reminder. Line endings and trailing whitespace do not count as changes. JSON includes the reminder in the target's `warnings` array.
+
+### Source package configuration
+
+A root [`lpm.config.json`](/docs/reference/lpm-config-json) must pass its schema. For every target, the publish also checks it against the files in the archive, with the default answers and with each single answer changed, so a package that would stop `lpm add` that way never ships:
+
+```bash
+lpm publish --check
+```
+
+Errors stop the publish with one list of every problem. Examples are a `src` that names no file, two rules that copy to one destination, a condition on a question that does not exist, a refused dependency specification, and a template token that names no question. For an LPM.dev Registry target, the publish also checks the [LPM.dev Registry limits](/docs/reference/lpm-config-json#lpmdev-registry-publication-limits). Template files are read from the archive that the publish uploads.
+
+Warnings do not stop the publish. One example is a configuration that uses rules that need LPM CLI 0.90.0 or newer, which earlier versions refuse at `lpm add`. Another is an optional question without a default that earlier versions read differently. With `--json`, `--check` and `--dry-run` list them in `warnings`, and the result of each target it uploads to carries them too. See [What `lpm publish` checks](/docs/reference/lpm-config-json#what-lpm-publish-checks) for the full lists.
 
 ### Bundled dependencies
 
@@ -235,7 +279,7 @@ Run [`lpm install`](/docs/packages/install) before publication. Missing bundles,
 | Limit | Maximum |
 | --- | --- |
 | One source file | 200 MiB |
-| Uncompressed tar archive, including headers and padding | 500 MiB |
+| Uncompressed tar archive, including headers and padding | 1 GiB |
 | Compressed tarball | 500 MiB |
 | Archive entries | 100,000 |
 | GNU or PAX metadata entries | 100,000 |
@@ -243,7 +287,51 @@ Run [`lpm install`](/docs/packages/install) before publication. Missing bundles,
 | Encoded archive path | 32 KiB |
 | Path components, including `package/` | 256 |
 
-The `package/` prefix leaves 255 components for a project-relative path. Target-specific rewrites and bundled dependencies use the same limits. LPM.dev Registry accepts uploads up to 100 MiB. Other registries can impose smaller limits.
+The `package/` prefix leaves 255 components for a project-relative path. Target-specific rewrites and bundled dependencies use the same limits. Other registries can impose smaller limits.
+
+LPM.dev Registry accepts a tarball up to 250 MiB with up to 20,000 files. Its other limits are the same as in the table. When you publish to LPM.dev Registry, LPM CLI checks these limits before it publishes to any target.
+
+LPM CLI uploads the tarball first. Then it sends a second request with the package details, which can be up to 100 MiB. A `--provenance` publish adds about 20 KB to that request, so LPM CLI keeps 1 MiB of it free.
+
+If you publish the same tarball again within an hour, for example after a wrong 2FA code, LPM CLI does not upload it again. An account, organization, or token can have up to 20 unfinished uploads. An upload finishes when its publish succeeds, or after about two hours. If you have 20, LPM.dev Registry refuses new uploads (`PUBLISH_UPLOADS_OPEN`) until one finishes.
+
+npm, and LPM CLI versions before 0.82.0, send the tarball inside the publish request. This limits the tarball to about 75 MiB.
+
+## When LPM.dev Registry refuses a publish
+
+A publish to LPM.dev Registry and another target first asks LPM.dev Registry, and sends the size of the tarball. If LPM.dev Registry refuses the publish for good, for permission, payment, or size (HTTP 402, 403, or 413), the publish stops before any target publishes. The error names the preflight and keeps the code of its status, such as `forbidden` for a 403 or `http` for a 402 or 413. These refusals are for:
+
+- The storage, private-package limit, or billing of the account
+- The 2FA rule or IP allowlist of an organization
+- A scope that the account does not own
+- The size of the tarball
+- The permission of the token
+
+Each target handles other answers when it publishes. One of these answers is a version that LPM.dev Registry already has, for example after a partial publish. LPM.dev Registry gives the `VERSION_EXISTS` code, or an older LPM.dev Registry gives only its message. The LPM.dev target then reports [`version_exists`](#a-version-that-a-target-already-has) and does not publish. The other targets publish. A dry run reports `version_exists` too.
+
+Each target also handles these answers when it publishes:
+
+- A request that LPM.dev Registry cannot read
+- An unknown package
+- A rate limit
+- A server error
+- An answer that LPM CLI cannot read
+
+After a rate limit, a timeout, or a server error, LPM CLI tries the request again first.
+
+Before any target publishes, the same publish then checks the [second factor](#lpmdev-registry-second-factor) of LPM.dev Registry, unless LPM.dev Registry already has the version. If 2FA is on, `--json` without `--otp` publishes to no target. A malformed `--otp`, an `--otp` from an account whose only second factor is a passkey, or a token that LPM.dev Registry refuses, also stops it at this point. LPM CLI asks for the code, or for the browser approval, after it uploads the tarball, so neither expires during a slow upload.
+
+If LPM CLI cannot read the account, for example while LPM.dev Registry is unavailable, the other targets still publish. The LPM.dev target tries again and reports its own result.
+
+This first question counts the tarball. When the publish arrives, LPM.dev Registry also counts the content that it derives from the tarball: the README, skill content, and for a Swift package, its source archive, raw `Package.swift`, and manifest bundle. As a result, LPM.dev Registry can still refuse a publish that is within that much of the limit. API docs and LLM context, which it derives later, also count toward storage. `--dry-run` asks the same question and fails on any refusal.
+
+## A version that a target already has
+
+A target that already has the version fails with `version_exists`, and publishes nothing. A CI job that publishes the same version again, for example after a partial publish, can treat that target as done.
+
+LPM.dev Registry says so with its `VERSION_EXISTS` code. An npm-compatible registry, including npm, GitHub Packages and GitLab, can refuse a publish with wording that reads like a duplicate for other reasons. LPM CLI then looks up the version in that registry, with the same credential, and reports `version_exists` only when the registry has it.
+
+If the registry doesn't have the version, but its refusal says that the version was published before, the version was unpublished, and its number can't be published again. The target fails with the code of the refusal's status, `forbidden` for a 403 or `publish` for a 409, and the message says to publish a new version. Any other refusal also keeps the code of its status. If the lookup itself fails, the message says that LPM CLI couldn't check the version.
 
 ## Credentials and OTP
 
@@ -268,9 +356,28 @@ lpm login --login-registry https://gitlab.example.com/api/v4/projects/12345/pack
 
 Trailing slashes do not create a separate credential scope. Different registry paths do.
 
-For LPM.dev Registry MFA, use `--otp <CODE>` with exactly six ASCII digits. This flag does not supply npm OTP.
+A target without a credential fails with `auth_required`. The message says how to provide the credential, such as `GITHUB_TOKEN` or `lpm login --npm`.
+
+### LPM.dev Registry second factor
+
+An account with 2FA confirms each publish to LPM.dev Registry with a passkey or an authenticator app:
+
+- **Passkey:** LPM CLI prints an approval URL and opens it in your browser. Approve the publish there with your passkey, or with your authenticator app if you have one. LPM CLI waits up to 10 minutes, then publishes. If you deny the request or it expires, the LPM.dev target fails.
+- **Authenticator app only:** LPM CLI asks for the six-digit code in the terminal.
+- **Both:** LPM CLI uses the browser. To use a code instead, pass `--otp`.
+
+To supply a code without a prompt, pass `--otp <CODE>` with exactly six ASCII digits. This flag does not supply npm OTP. An account whose only second factor is a passkey can't use `--otp`.
+
+An approval covers one package version, and only what asked for it can use it: the session from `lpm login`, or a token without one, such as `LPM_TOKEN`. The approval page names the token that asked. Without a terminal, LPM CLI still prints the URL and waits, so someone can approve a publish that a script started:
+
+- `--json` doesn't wait for an approval. An account whose only second factor is a passkey can't publish with `--json`.
+- In unattended CI, use [trusted publishing](/docs/guides/publishing-a-package#publish-from-ci). A trusted publisher doesn't need a second factor.
+
+An organization that requires 2FA accepts either factor.
 
 npm-compatible publishing supports browser-based and interactive OTP challenges. `publish.npm.otpRequired` requests OTP before the first upload attempt. For non-interactive npm publication, use an automation token or Trusted Publishing.
+
+With `--json` or `--yes`, or without a terminal, LPM CLI can't answer npm's challenge. The target fails with `otp_required` for a one-time password, or `browser_approval_required` for a browser approval, and its `help` says what to do. `--otp` doesn't go to npm.
 
 Publish redirects preserve an upload body only within the original registry directory and origin. A `303` redirect drops the body. See the [redirect transport policy](/docs/registries#redirect-transport-policy).
 
@@ -281,7 +388,7 @@ For the public npm registry, LPM CLI can exchange CI identity for a short-lived 
 - GitHub Actions: grant `permissions: id-token: write`.
 - Other supported npm providers: set `NPM_ID_TOKEN` with audience `npm:registry.npmjs.org`.
 
-If the exchange fails and a normal npm token exists, LPM CLI uses that token. Otherwise, the exchange error stops publication.
+If the exchange fails and a normal npm token exists, LPM CLI uses that token. Otherwise, the exchange error stops publication, with its own code: `oidc` when the CI provides no usable identity token, `registry` when npm refuses the exchange or its answer can't be used, or `network` when a request got no answer.
 
 Custom targets, GitHub Packages, and GitLab use token authentication. Trusted Publishing also supports [`lpm stage publish`](/docs/packages/stage), but not stage inspection or approval commands.
 
@@ -295,11 +402,11 @@ lpm publish --npm --no-provenance --yes
 
 Generated provenance requires a supported CI identity with audience `sigstore`. GitHub Actions uses `id-token: write`. GitLab uses `SIGSTORE_ID_TOKEN` from an `id_tokens` entry. `LPM_GITLAB_OIDC_TOKEN` remains a legacy alias.
 
-Signing or transparency-log failure stops the affected upload. LPM CLI does not silently publish that target without requested provenance.
+Signing or transparency-log failure stops the affected upload with `provenance_signing`. LPM CLI does not silently publish that target without requested provenance. A missing or unusable CI identity token fails with `oidc`.
 
 npm-compatible provenance requires effective `public` access. `restricted` access fails before signing, file validation, or upload.
 
-`--provenance-file` accepts a verified Sigstore bundle up to 10 MiB. Its subject and SHA-512 digest must match the final target artifact. Any target selection containing LPM.dev Registry rejects this flag, including mixed selections.
+`--provenance-file` accepts a verified Sigstore bundle up to 10 MiB. Its subject and SHA-512 digest must match the final target artifact. A bundle that can't be read or doesn't match fails with `provenance_signing`. Any target selection containing LPM.dev Registry rejects this flag, including mixed selections.
 
 The three provenance flags are mutually exclusive. Configuration priority is:
 
@@ -312,7 +419,7 @@ The three provenance flags are mutually exclusive. Configuration priority is:
 
 For the environment Boolean, only exact lowercase `true` enables signing. An empty value is unset. Other nonempty values disable it. Conflicting uppercase and lowercase values cause an error.
 
-Boolean and file settings cannot combine across npm configuration layers. Repository-configured bundle paths must be relative and stay inside the project. `--no-provenance` disables configured signing for one run.
+Boolean and file settings cannot combine across npm configuration layers. Repository-configured bundle paths must be relative and stay inside the project. Provenance settings in npm configuration, `NPM_CONFIG_*` variables or `publishConfig` that conflict or can't be used fail with `config`. `--no-provenance` disables configured signing for one run.
 
 ## Publication review and `--wait`
 
@@ -327,9 +434,15 @@ lpm publish --lpm --wait --wait-timeout 1200 --yes --json
 
 LPM CLI polls every three seconds. The default timeout is 1200 seconds. `--wait-timeout` requires `--wait` and accepts 10 through 3600 seconds.
 
-All target uploads finish before the wait starts. Timeout, polling failure, manual review, rejection, quarantine, unpublishing, or an unknown state causes a nonzero exit. These results do not undo the upload.
+All target uploads finish before the wait starts. Timeout, polling failure, manual review, rejection, quarantine, unpublishing, a hold only a new version gets past, or an unknown state causes a nonzero exit. These results do not undo the upload.
 
-A change from private to public distribution reviews the latest eligible version. Earlier private history stays publisher-only. Future versions require review individually. See [LPM.dev package distribution](/docs/packages/package-distribution) for coverage and dependency requirements.
+A version that passed its review can still be held, for example during its release cooldown or while the package is archived. Without `--json`, LPM CLI prints why while it waits. A timeout says why the version is held, if it still is. If only a new version gets past the hold, the wait stops at once. When the wait ends on a hold, or times out or fails while the version is held, JSON output gives that hold in `publication_wait.hold`, with `reason`, `message`, and `final`, which is `true` when only a new version gets past it. Otherwise `publication_wait.hold` is `null`.
+
+A Swift release isn't available until LPM.dev Registry checks its manifests with Swift and signs its source archive, usually within a minute. While that runs, the wait prints that the release is being prepared. If that preparation fails, the Registry rejects the release, and the wait stops and prints the reason, which can be Swift compiler output, and what to fix. A release rejected while it was being prepared was never served, so publishing the same version again replaces it. A Swift release that publication review rejects keeps its version, like any other. If the wait times out or a poll fails while the release is still being prepared, it says so: only a rejection would let the version be published again. Without `--wait`, the package page shows the result, and LPM.dev Registry emails a rejection unless the account's **Package updates** emails are off.
+
+When the last poll saw the release being prepared or rejected, JSON output gives that state in `publication_wait.swift`, with `status` (`pending` or `rejected`), `code`, `message`, and `remedy`. While the release is pending, `code` and `remedy` are `null`. On a rejection, `code` names why preparation failed: `unsupported_tools_version`, `invalid_manifest`, `invalid_package`, `distribution_restricted`, `timed_out`, or `unavailable`, and it can be `null`. Otherwise `publication_wait.swift` is `null`.
+
+Choosing a public mode, which is permanent, reviews the latest eligible version. The package stays private until a release is approved. Earlier private history stays publisher-only. Future versions require review individually. See [LPM.dev package distribution](/docs/packages/package-distribution) for coverage and dependency requirements.
 
 ## Recover from failures
 
@@ -341,6 +454,10 @@ lpm publish --github --yes --json
 ```
 
 A post-upload lifecycle failure or publication-wait failure can occur after successful upload. Check the registry before retrying. To publish different contents, choose a new version with [`lpm version`](/docs/packages/version).
+
+A Swift release that LPM.dev Registry rejected while preparing it is the exception: fix what the rejection names, then publish the same version again to replace it. After a publish to several targets, publish it again to LPM.dev Registry alone with `lpm publish --lpm --wait`. A Swift release that publication review rejected needs a new version.
+
+When other changes to the package keep an LPM.dev Registry upload from finishing, the registry answers `PUBLISH_CONTENTION` and LPM CLI retries the upload. If the registry also can't undo the unfinished upload, it answers `PUBLISH_INCOMPLETE`: the version stays reserved for about two hours, so publish a new version, or that one after the reservation ends. Until then, a publish of that version is answered `PUBLISH_INCOMPLETE` too, after any refusal of the account; in a publish to several targets, the other targets still publish.
 
 If an LPM.dev Registry connection fails after upload, LPM CLI checks the stored artifact before retrying. A matching artifact can complete without another upload. A later command can instead report that the version already exists.
 
@@ -355,9 +472,11 @@ lpm publish --npm --check --json
 lpm publish --npm --yes --json
 ```
 
-Check output includes `success`, `check`, `targets`, and `quality`. Real publication reports per-target upload results. `publication_wait` records the wait result separately from upload success. Earlier preparation failures use the standard [JSON error format](/docs/reference/exit-codes).
+Check output includes `success`, `check`, `files`, `tarball_files`, `targets`, and `quality`. When there are any, `warnings` lists the [`lpm.config.json` warnings](#source-package-configuration) and the package skill notices. `--dry-run` output lists the `lpm.config.json` warnings in `warnings`. Real publication reports `success` and per-target `results`. Each result has `registry`, the target, with `success` and `error`. The `warnings` of each target that the publish uploads to include the `lpm.config.json` warnings, and the LPM.dev Registry target's also include the skill notices. A failed target adds `error_code`, the code that the same failure has as a command error, and `help` when the error says what to do; the terminal prints that help under the failure. `publication_wait` records the wait result separately from upload success. Earlier preparation failures use the standard [JSON error format](/docs/reference/exit-codes).
 
-The quality result includes `score`, `max_score`, `earned_points`, `applicable_points`, and `checks`. Each check reports `passed`, `failed`, or `not_evaluated` in its `evaluation` field.
+A publish to LPM.dev Registry alone that needs a one-time password or a browser approval it can't ask for reports `otp_required` or `browser_approval_required` in its result. Preparation and package refusals, such as a secret scan that hit its limit, contents, limits or the quality gate, are `publish`. A secret scan that finds secrets prints its own `secret_scan_failed` document instead, with no `error_code`, and exits `1`.
+
+`quality` is `null` without an LPM.dev Registry target. Otherwise it includes `schemaVersion` (the format of this object, now 2), `ecosystem`, `delivery` (`package`, or `source` for a [source package](/docs/packages/source-packages#quality-score)), `rulesVersion`, `preflightScore` (the share `--min-score` compares, rounded down), `archivePoints`, `archiveMaxPoints`, `registryMaxPoints`, and `checks`, every check in report order. Each check has `id`, `category`, `label`, `points`, `maxPoints`, and `status`: `passed`, `partial`, `failed`, `pending` for an archive check that lacks its evidence, or `after_publish` for a check LPM.dev Registry runs after the upload. Archive checks add `detail`, and a check that lost points adds `tip`.
 
 ## Flags
 
@@ -369,8 +488,8 @@ The quality result includes `score`, `max_score`, `earned_points`, `applicable_p
 | `--ignore-scripts` | Skip package lifecycle scripts. |
 | `--wait` | Wait for LPM.dev Registry publication availability. |
 | `--wait-timeout <SECONDS>` | Wait limit, from 10 to 3600. Default: 1200. Requires `--wait`. |
-| `--otp <CODE>` | Six-digit LPM.dev Registry authenticator code. |
-| `--min-score <N>` | Minimum local quality score, from 0 to 100. Requires an LPM.dev Registry target. |
+| `--otp <CODE>` | Six-digit LPM.dev Registry authenticator code. Without it, an account with a passkey approves in the browser. |
+| `--min-score <N>` | Minimum share of the archive quality points, from 0 to 100. Requires an LPM.dev Registry target. |
 | `--allow-secrets` | Skip the final-artifact secret scan. |
 | `--npm` | Select npm, including its configured endpoint. |
 | `--lpm` | Select LPM.dev Registry. |

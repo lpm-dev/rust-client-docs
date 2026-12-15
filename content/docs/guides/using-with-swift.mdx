@@ -29,7 +29,7 @@ lpm install @lpm.dev/owner.swift-pkg
 lpm install @lpm.dev/owner.swift-pkg@1.2.0
 ```
 
-LPM CLI configures the registry endpoint, certificate, and signing policy before SwiftPM resolves the package. Protected access also requires a SwiftPM registry login.
+LPM CLI configures the registry endpoint, signing roots, and signing policy before SwiftPM resolves the package. Protected access also requires a SwiftPM registry login.
 
 One eligible target is selected automatically. With several targets, the command asks which target receives the product.
 
@@ -90,11 +90,13 @@ LPM CLI configures the `lpmdev` scope for both the wrapper and Xcode's user conf
 
 The command resolves the project and its containing workspaces before success. A failed resolution restores the project, wrapper, and shared lockfiles.
 
+Before it changes `project.pbxproj`, LPM CLI saves the previous file as `.lpm/xcode-backups/<Project>.pbxproj` next to the `.xcodeproj`. That copy is local and stays out of Git. Earlier releases kept it as `project.pbxproj.lpm-backup` inside the `.xcodeproj` bundle. LPM CLI removes that file at its next project edit.
+
 Commit the wrapper, project changes, and shared `Package.resolved` files. If Xcode was open, reopen the project after installation.
 
 ### Build in CI
 
-A fresh runner needs the registry scope, signing certificate, signing policy, and SwiftPM credentials before native resolution.
+A fresh runner needs the registry scope, signing roots, signing policy, and SwiftPM credentials before native resolution.
 
 From the Xcode project directory, provide a read-scoped `LPM_TOKEN` for protected packages and run:
 
@@ -160,9 +162,11 @@ Malformed manifests, unsupported tools versions, and failed inspection stop publ
 
 LPM CLI uploads the package archive. LPM.dev Registry inspects it, creates the Swift source ZIP, and signs the release artifacts.
 
+The upload finishes before that does, usually within a minute, and `--wait` waits for the result. If that fails, the Registry rejects the release, and LPM CLI prints the reason, such as Swift compiler output, and what to fix. A release rejected there was never served, so publishing the same version again replaces it. A release that publication review rejects needs a new version. Without `--wait`, the package page shows the result, and LPM.dev Registry emails a rejection unless the account's **Package updates** emails are off.
+
 The Registry signing key stays on the service. Publishers do not need that key to publish.
 
-New packages start in Private distribution. See [package distribution](/docs/packages/package-distribution) before requesting Free, Pool, or Marketplace distribution.
+New packages start in Private distribution. See [package distribution](/docs/packages/package-distribution) before choosing Free, Pool, or Marketplace distribution, a permanent choice.
 
 ## Repair registry configuration
 
@@ -170,11 +174,11 @@ New packages start in Private distribution. See [package distribution](/docs/pac
 lpm swift-registry
 ```
 
-[lpm swift-registry](/docs/packages/swift-registry) downloads the current certificate and checks the endpoint and signing configuration. A failed certificate download preserves the previous file.
+[lpm swift-registry](/docs/packages/swift-registry) installs the signing roots LPM CLI includes and checks the endpoint and signing configuration. It downloads no certificate.
 
 Automatic installation performs these checks too. Malformed configuration stops setup before replacement.
 
-The `lpmdev` policy accepts the Registry's signing certificate. It does not establish the publisher's identity or prove that package code is safe.
+The `lpmdev` policy accepts a source archive from LPM.dev only when the Registry signed it under LPM.dev's offline root. It does not establish the publisher's identity or prove that package code is safe.
 
 See the [Swift registry trust model](/docs/packages/swift-package-registry#trust-model) for the exact signing guarantees.
 
@@ -186,8 +190,9 @@ See the [Swift registry trust model](/docs/packages/swift-package-registry#trust
 | No compatible library product | Check the package's products and supported Swift tools versions. |
 | SwiftPM and Xcode tools differ | Select matching toolchains before installation. |
 | Protected dependency is unavailable | Check the account's access, subscription, or license. |
-| Stale certificate or registry configuration | Run [lpm swift-registry](/docs/packages/swift-registry). |
+| Stale signing roots or registry configuration | Run [lpm swift-registry](/docs/packages/swift-registry). |
 | Publication omits source or resources | Correct `files`, then repeat `lpm publish --lpm --check`. |
+| LPM.dev Registry rejected the Swift release while preparing it | Fix what the rejection names, then publish the same version again. |
 
 ## See also
 

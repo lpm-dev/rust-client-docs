@@ -9,7 +9,7 @@ description: "Route local HTTPS hostnames to development services and manage the
 lpm proxy [ACTION] [--detach] [--http-port <PORT>] [--tls-port <PORT>] [--http-redirect-port <PORT>] [--privileged-ports] [--replace] [--json]
 ```
 
-The proxy terminates HTTPS and forwards requests to a plain HTTP application. Use it for stable local hostnames, multiple services, and WebSocket or HMR connections.
+The proxy terminates HTTPS and forwards requests to a plain HTTP application. Use it for stable local hostnames, multiple services, and WebSocket or HMR connections. Your application receives `X-Forwarded-For` with the address of the connection the proxy accepted; the proxy removes the forwarding headers a client sends itself. See [how local HTTPS works](/docs/infra/local-https#how-local-https-works).
 
 | Action | Purpose |
 | --- | --- |
@@ -101,7 +101,7 @@ When the development session exits, LPM CLI releases its routes. The shared prox
 
 ## Select listeners
 
-With no listener flags, `start` and `install` read `lpm.json` from the current directory:
+With no listener flags, `start` and `install` read `lpm.json` from the project: the nearest directory at or above the current one that has a `package.json` or an `lpm.json`, stopping before your home directory. They print that directory when it is not the current one. Other actions don't read the project.
 
 | Configuration | Listeners |
 | --- | --- |
@@ -127,11 +127,15 @@ lpm proxy start --tls-port 9443 --http-redirect-port 9080
 
 `--http-redirect-port` requires `--tls-port` in the same invocation. The redirect preserves the request path and query.
 
+The redirect is a temporary `307` redirect. A browser keeps the request method, so a form `POST` stays a `POST`, and it does not cache the HTTPS port, so a later change to `proxy.port` takes effect at once.
+
 For a direct listener, redirects use its HTTPS port. For a privileged forwarder, redirects use the public HTTPS port.
 
 ### Change existing listeners
 
-A detached start reuses a running daemon. It does not change that daemon's listeners.
+A detached start reuses a running daemon. It does not change that daemon's listeners. When two sessions start the daemon at the same moment, one daemon starts and both sessions use it.
+
+A project's routes and certificate change only that project's TLS entries. Other projects keep the certificates they serve, even if their certificate files have moved or been deleted, and keep handling requests while a project's certificate loads.
 
 ```bash
 lpm proxy status
@@ -149,15 +153,21 @@ Configured hostnames require HTTPS. A control endpoint or a plain HTTP listener 
 lpm proxy install --tls-port 9443
 ```
 
-Installation starts the service and records the current project directory. Reinstallation applies the new listener configuration.
+Installation starts the service and records the project directory as its working directory. Reinstallation applies the new listener configuration.
 
 | Platform | Service |
 | --- | --- |
 | macOS | User LaunchAgent. |
 | Linux | systemd user service. |
-| Windows | Logon Scheduled Task. |
+| Windows | Scheduled Task for your sign-in. |
 
 On Linux and macOS, user services reject ports `1`–`1023`. Use a high port or the privileged forwarder.
+
+On Windows, the task starts the proxy as you when you sign in, without a window. Run `lpm proxy install` from a normal terminal. It needs no administrator. It refuses to run from a terminal opened with **Run as administrator**, because the task couldn't write to the files that terminal creates.
+
+Each user has one proxy service on every platform, whichever `LPM_HOME` it runs the proxy with. `lpm proxy uninstall` removes it from any `LPM_HOME`; on Windows, it says which home the task ran the proxy for.
+
+Earlier releases installed a task named `\LPM\Proxy` from an administrator terminal, which starts a proxy when anyone signs in. `lpm proxy install` removes it where you are allowed to. If that installation left the home's `services\proxy` folder to the Administrators, `lpm proxy install` and `lpm proxy uninstall` stop and name it. Run `lpm proxy uninstall` once from an administrator terminal, then `lpm proxy install` from a normal one.
 
 ### Use public ports 443 and 80
 
@@ -171,9 +181,24 @@ Do not prefix the full command with `sudo`. LPM CLI requests elevation for the r
 
 The installation creates a user proxy and a root-owned loopback forwarder. Without explicit listener flags, public HTTPS uses `443`, including projects with a high `proxy.port`.
 
+The forwarder runs a root-owned copy of LPM CLI. The installation puts the copy in this directory:
+
+| Platform | Directory |
+| --- | --- |
+| macOS | `/Library/Application Support/LPM/Forwarder` |
+| Linux | `/opt/lpm/proxy-forwarder` |
+
+The copy is the LPM CLI that you used for the installation. On macOS, the installation makes sure that the copy has the code signature of that build. The LPM CLI app bundle must also have the Developer ID signature of LPM.
+
+If a user other than root can change a directory on the path to the copy, the installation stops. The same rule applies to the configuration file and the service file of the forwarder. Other users can get write access through directory permissions or an access control list. On a volume that ignores ownership, all users can change all files. By default, macOS mounts external drives in this mode.
+
+When you update LPM CLI, the copy does not change. After each update, run `lpm proxy install --privileged-ports` again. If the forwarder runs an older version, `lpm proxy status` shows a warning.
+
 The public HTTP redirect uses `80` unless `proxy.httpRedirect` is `false`. This opt-out also applies before a hostname is configured.
 
-The proxy uses available backend ports from `9443` for HTTPS and `9080` for redirects. Browser URLs and redirects use the public port.
+Each time the user proxy starts, it uses free loopback ports for its backends. The forwarder sends connections to these ports. For each connection, the forwarder checks that the proxy's state file belongs to you and that the proxy is still running. It reads the file again only after the proxy changes it. If another program uses a port that the proxy used before, the service continues to run. Browser URLs and redirects use the public port.
+
+An installation from an earlier release keeps its fixed backend ports and runs your own LPM CLI as root. `lpm proxy status` shows a warning for this installation. To update it, run `lpm proxy install --privileged-ports` again.
 
 To select different public ports, provide explicit low ports:
 

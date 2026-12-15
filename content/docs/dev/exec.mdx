@@ -56,7 +56,7 @@ lpm scripts/seed.ts --no-env-check
 ```
 
 LPM CLI prepares a missing managed runtime automatically.
-`--env` selects the environment for this invocation. `--no-env-check` skips schema checks and schema defaults.
+`--env` selects the environment for this invocation. `--no-env-check` skips value checks and schema defaults. Declaration errors in `lpm.json` always stop the command.
 
 Direct execution does not use `tasks.<name>.command`, task dependencies, task caching, or package pre/post hooks.
 For those workflows, define a task and use [lpm run](/docs/dev/run).
@@ -73,6 +73,7 @@ lpm exec eslint -- --format json src
 LPM CLI finds the executable in project or workspace `node_modules/.bin` directories.
 It does not fetch the package or fall back to an arbitrary executable on the system `PATH`.
 The tool runs from the current directory with the project's executable directories on `PATH`.
+Unlike [lpm run](/docs/dev/run) and [lpm dev](/docs/dev/dev), `lpm exec` does not switch to the nearest directory with a `package.json` or an `lpm.json`. The same applies to source files and shorthand names.
 
 An unknown top-level name can also select a local executable:
 
@@ -82,6 +83,8 @@ lpm eslint --fix src
 
 Built-in commands, source-file paths, package scripts, and configured tasks take precedence over this shorthand.
 Use `lpm exec` to select an installed tool directly.
+
+Package managers a local executable starts are routed through LPM CLI, as with [lpm dlx](/docs/dev/dlx#package-managers-the-tool-starts): installs run as `lpm install` unless another package manager owns the project, so dependency scripts follow LPM CLI's approvals, and LPM CLI lists the commands when the tool exits.
 
 ## Run source files
 
@@ -112,6 +115,11 @@ Custom Node wrappers must answer `--version` within two seconds and return no mo
 
 The TypeScript runtime transforms the source, provides source maps, and caches transformations.
 It reads the invocation project's `tsconfig.json`, including JSON comments and trailing commas.
+
+Each constructor parameter property, such as `constructor(public port: number)`, also becomes a class field.
+TypeScript does the same when `useDefineForClassFields` is on, which is its default for ES2022 and later targets.
+The TypeScript runtime does this whatever `tsconfig.json` sets.
+If a base class constructor sets the same property, the field resets it to `undefined` when the base constructor returns.
 
 `baseUrl` and `paths` control project-local aliases. Exact aliases take precedence over wildcard aliases.
 Among matching wildcard aliases, the longest prefix wins. A target array supplies fallback paths for the selected alias.
@@ -194,7 +202,7 @@ This separates flags that both programs recognize, such as `--env`.
 
 The command preserves the child's exit status during normal execution. Tools and scripts control their own output and prompts.
 On Unix, SIGINT and SIGTERM stop active execution and end watch mode with exit codes 130 and 143.
-Commands receive the signal before LPM CLI stops unresponsive descendants.
+Commands receive the signal before LPM CLI stops unresponsive descendants. A command has 5 seconds to finish its cleanup; LPM CLI returns as soon as it exits. A terminal Ctrl+C already reaches the command, so LPM CLI doesn't send it a second SIGINT.
 For CI, pass the tool's non-interactive options after `--`.
 A child's JSON flag controls its output. Direct execution does not wrap successful output in a task-result object.
 
@@ -214,7 +222,7 @@ A child's JSON flag controls its output. Direct execution does not wrap successf
 | Flag | Modes | Effect |
 | --- | --- | --- |
 | `--env <ENV>` | Both | Select an environment for this invocation |
-| `--no-env-check` | Both | Skip schema checks and defaults |
+| `--no-env-check` | Both | Skip value checks and schema defaults |
 | `--watch` | Source file | Repeat after entrypoint changes |
 | `--plain-node` | Source file | Disable the TypeScript runtime and child-loader propagation |
 | `--no-augment` | Source file | Alias for `--plain-node` |

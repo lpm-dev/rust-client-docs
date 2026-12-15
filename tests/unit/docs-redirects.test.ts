@@ -1,8 +1,15 @@
+import { PHASE_PRODUCTION_SERVER } from "next/constants.js";
 import { describe, expect, it } from "vitest";
-import config from "../../next.config.mjs";
+import nextConfig from "../../next.config.mjs";
+
+const config = await nextConfig(PHASE_PRODUCTION_SERVER, {
+  defaultConfig: {},
+});
 
 describe("documentation redirects", () => {
   it.each([
+    ["/docs/packages/ci", "/docs/packages/install"],
+    ["/docs/packages/ci.mdx", "/docs/packages/install.mdx"],
     ["/docs/reference/lockb-format", "/docs/reference/lockfile-format"],
     ["/docs/reference/lockb-format.mdx", "/docs/reference/lockfile-format.mdx"],
     ["/docs/packages/free-distribution", "/docs/packages/package-distribution"],

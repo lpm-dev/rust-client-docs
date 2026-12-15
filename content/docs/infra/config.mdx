@@ -64,7 +64,11 @@ Explicit `get` returns the saved value, including secrets. The `list` and `set` 
 
 `list` resolves all known configuration keys. It includes built-in defaults, project configuration, user configuration, environment variables, and active security floors. It uses the current directory and process environment. It does not include flags from other commands.
 
-Human output groups related keys and shows the effective value and source in separate columns. Named policy extensions add entries such as `policy.extensions.<name>.mode`. Unknown keys saved in `~/.lpm/config.toml` remain visible in the **Additional saved values** group.
+Human output groups related keys and shows the effective value and source in aligned columns. A key that keeps its built-in default is dimmed and shows `default` as its source. A value set by a configuration file, an environment variable, or a security floor is highlighted. JSON output names that source `built-in default`.
+
+Three or more keys under the same nested parent appear under that parent. For example, the `firewall.npm.policies.*` keys appear as their own names below a `firewall.npm.policies` row. `minimum-release-age-secs` also shows a whole number of days or hours in those units, such as `86400 (1d)`, and `0` as `0 (off)`.
+
+Named policy extensions add entries such as `policy.extensions.<name>.mode`. Unknown keys saved in `~/.lpm/config.toml` remain visible in the **Additional saved values** group.
 
 ## Project configuration
 
@@ -85,7 +89,7 @@ Omit `--set` to select a value in an interactive terminal. JSON mode and non-int
 | `sandbox` | `default`, `strict`, `none` | Control containment for lifecycle scripts |
 | `sigstore` | `deny`, `warn`, `off` | Control failures during provenance verification |
 | `sigstore` | `scope=approved`, `scope=all` | Select packages for provenance verification |
-| `sigstore` | `availability=best-effort`, `availability=strict` | Control missing or unavailable attestations |
+| `sigstore` | `availability=best-effort`, `availability=strict` | Control missing or unavailable attestations in installs, approvals, and rebuilds |
 | `signatures` | `true`, `false` | Verify npm registry package signatures during install |
 | `trust-policy` | `off`, `no-downgrade` | Block weaker npm publisher or provenance trust |
 | `typosquat` | `default`, `on`, `off` | Control suspicious direct dependency name analysis |
@@ -94,15 +98,72 @@ Omit `--set` to select a value in an interactive terminal. JSON mode and non-int
 | `release-age` | `default`, `off`, `0`, or a duration | Set the cooldown for new package releases |
 | `release-age-policy` | `direct`, `strict` | Apply the cooldown to direct or all dependencies |
 | `source-analysis` | `true`, `false` | Control package source analysis during install |
+| `skills` | Interactive editor only | Manage the two [skill settings](#skill-settings) |
+| `lpm-skills` | `true`, `false` | Fetch the reviewed skills of `@lpm.dev/*` packages and link them for agents |
+| `npm-skills` | `true`, `false` | Link the skills of npm and other packages that a project's policy allows |
 | `lpm-dev` | Interactive editor only | Manage both LPM.dev Registry package preferences |
-| `lpm-skills` | `true`, `false` | Control automatic skills from `@lpm.dev/*` packages |
+| `socket` | Interactive editor only | Manage the two [Socket.dev settings](#socketdev-settings) |
 | `lpm-insights` | `true`, `false` | Control install-summary enrichment for `@lpm.dev/*` packages |
 
-The `lpm-dev` editor manages `lpm-skills` and `lpm-insights` together. It does not accept `--set` or `--json`.
+The `skills`, `lpm-dev`, and `socket` editors do not accept `--set` or `--json`. The `lpm-dev` editor manages `lpm-skills` and `lpm-insights` together.
 
 The interactive `triage` editor lists the advisor providers that it detects. Cloud advisors receive lifecycle script text, while Ollama keeps the text local.
 
 If the triage editor offers to change script policy, it saves that change with the advisor choice. Cancellation leaves both saved values unchanged.
+
+## Skill settings
+
+Two personal settings in the `[skills]` table control the agent skills that installs fetch and link. A third, `skills.security-provider`, lives under [Socket.dev settings](#socketdev-settings):
+
+```bash
+lpm config skills
+lpm config lpm-skills --set false
+lpm config npm-skills --set false
+lpm config get skills.other-packages
+lpm config delete skills.lpm-dev-packages
+```
+
+| Setting | Key | Values | Default | Effect |
+| --- | --- | --- | --- | --- |
+| LPM.dev package skills | `skills.lpm-dev-packages` | Boolean | `true` | Installs fetch the reviewed skills of `@lpm.dev/*` dependencies and link them for agents. When off, installs keep the fetched files and remove the links that LPM CLI made for them. |
+| npm and other package skills | `skills.other-packages` | Boolean | `true` | Installs link the skills of npm and other dependencies that the project's `package.json > lpm > skills` policy allows. When off, installs remove the links that LPM CLI made for them. |
+
+`lpm config skills` shows the two settings as toggles and needs an interactive terminal. The guided `lpm config` menu opens it as **Skill settings**, next to a separate **LPM.dev security insights** entry.
+
+`lpm config set`, `get`, and `delete` accept the dotted keys. `lpm config set skills <value>` fails, because one value cannot replace the table.
+
+Earlier releases saved the LPM.dev setting as `auto-install-lpm-skills`, or as the inverted `noSkills`. LPM CLI still reads them while `skills.lpm-dev-packages` is absent. Any write of the setting saves `skills.lpm-dev-packages` and removes both legacy keys. `lpm config set auto-install-lpm-skills <value>` writes the new key, `get` reads the new key once it exists, and `delete` removes the new key and both legacy keys. `lpm config list` shows `skills.lpm-dev-packages`, `skills.other-packages`, and `skills.security-provider`, with a source that names a legacy key when LPM CLI read one.
+
+`lpm config lpm-skills --set <value> --json` returns `skills.lpm-dev-packages` and, for older scripts, `auto-install-lpm-skills`:
+
+```json
+{
+  "success": true,
+  "skills.lpm-dev-packages": false,
+  "auto-install-lpm-skills": false
+}
+```
+
+The project policy decides which dependency skills link. These settings only turn the kinds on or off for you. See [Dependency skills](/docs/packages/dependency-skills).
+
+## Socket.dev settings
+
+Two personal settings use [Socket.dev](https://socket.dev) and a Socket.dev organization token that [`lpm login --socket`](/docs/infra/login#store-a-socketdev-token) stores:
+
+```bash
+lpm config socket
+lpm config set socket.firewall true
+lpm config set skills.security-provider socket
+```
+
+| Setting | Key | Values | Default | Effect |
+| --- | --- | --- | --- | --- |
+| Socket.dev registry firewall | `socket.firewall` | Boolean | `false` | Installs check npm packages with your Socket.dev security policy before they download, and stop when it blocks one. See the [Socket.dev firewall](/docs/guides/socket-firewall). |
+| Socket.dev security check | `skills.security-provider` | `none`, `socket` | `none` | With `socket`, LPM CLI asks Socket.dev about npm packages before their skills link. See [the Socket.dev check](/docs/packages/dependency-skills#optional-socketdev-check). |
+
+`lpm config socket` shows both as toggles and needs an interactive terminal. The guided `lpm config` menu opens it as **Integrations** → **Socket.dev**. If you turn either on without a Socket.dev token, it warns and names `lpm login --socket`. Logging in or out never changes these settings.
+
+Turning `socket.firewall` off where your approved security posture keeps it on needs approval, like the other [security-sensitive changes](#security-sensitive-changes). `lpm config set socket <value>` fails, because one value cannot replace the table. `LPM_SOCKET_FIREWALL` overrides the setting for one run, and `lpm config list` shows it as the source, unless the approved posture keeps the firewall on that the variable would turn off.
 
 ## Common generic keys
 
@@ -139,7 +200,7 @@ These aliases update one field in the related TOML table. They keep the other fi
 
 Use the focused `sandbox`, `sigstore`, and `firewall` commands in new scripts. The focused forms make the nested field clear.
 
-The generic action rejects `policy`, `tunnel`, and every dotted key, including `sandbox.mode`. It does not change the file after this error. Edit `~/.lpm/config.toml` directly when you must change an unsupported nested value.
+The generic action rejects `policy`, `tunnel`, and every other dotted key, including `sandbox.mode`. The [skill settings](#skill-settings) are the exception. It does not change the file after this error. Edit `~/.lpm/config.toml` directly when you must change an unsupported nested value.
 
 The generic action also rejects `minimum-release-age-exclude` because this key requires an array. Use `lpm config release-age-exclude add <selector>` instead.
 
@@ -305,7 +366,7 @@ lpm config lpm-skills --set false
 lpm config lpm-insights --set false
 ```
 
-Disabling package skills keeps existing `.lpm/skills/` files. Disabling insights does not disable local source analysis or explicit audits.
+Disabling package skills keeps existing `.lpm/skills/` files and removes the agent links that LPM CLI made for them. Disabling insights does not disable local source analysis or explicit audits.
 
 ## Security-sensitive changes
 
@@ -316,16 +377,17 @@ LPM CLI guards changes that weaken an approved security setting. Guarded control
 - The lifecycle-script sandbox
 - Sigstore verification mode
 - Typosquat analysis
-- LPM Firewall mode
+- LPM Firewall mode and policy-group actions
 - Install-time source analysis
+- The Socket.dev firewall
 
-In an interactive terminal, LPM CLI requests approval before it saves a weaker value.
+In an interactive terminal, LPM CLI requests approval before it saves a weaker value. Declining the confirmation that comes before it leaves the setting unchanged and exits `1`; in the guided `lpm config` menu, it returns to the menu instead.
 
 In JSON mode, CI, or a non-interactive shell, the command requires an active global `floor-edit` grant. Otherwise, it fails with `security_approval_required`.
 
 See [`lpm security`](/docs/infra/security#approve-a-short-configuration-session) for a short, approved configuration session.
 
-A managed policy or `force-security-floor` can prohibit changes to lower controls. In this case, the command fails with `security_floor`.
+A managed policy or `force-security-floor` can prohibit changes to lower controls. In this case, the command fails with `security_floor`. When a change would loosen a control that a managed policy holds, the managed policy refuses it first, even while `force-security-floor` holds that control or another setting the same command changes: the error names the policy, and the refused attempt is recorded in the security audit history.
 
 To disable or unset `force-security-floor` itself, obtain an active global `floor-edit` grant first.
 See [user configuration](/docs/reference/config-toml#security-sensitive-keys-are-proposals).
@@ -399,7 +461,7 @@ If the key is not saved, the command returns the same envelope with a null value
 
 The command exits successfully for both states. Use `found` to determine if the configuration file contains the key.
 
-The bare guided editor and `lpm config lpm-dev` do not support JSON mode.
+The bare guided editor, `lpm config skills`, and `lpm config lpm-dev` do not support JSON mode.
 
 ## Reset or recover the configuration
 
@@ -431,7 +493,7 @@ After LPM CLI opens the editor successfully, copy required values from the backu
 
 The default path is `~/.lpm/config.toml`. On Windows, the path is `%USERPROFILE%\.lpm\config.toml`.
 
-The [`LPM_HOME`](/docs/reference/env-vars#filesystem-layout) environment variable changes the root directory. LPM CLI creates the file when it saves the first value.
+The [`LPM_HOME`](/docs/reference/env-vars#filesystem-layout) environment variable changes the LPM home, the directory that holds this file. The LPM home also holds your login state, local env secrets, store, and caches, so another `LPM_HOME` starts without your saved login. LPM CLI creates the file when it saves the first value.
 
 ## Arguments and flags
 

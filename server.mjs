@@ -1,10 +1,17 @@
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import next from "next";
 import { negotiatesOnAccept } from "./lib/content-negotiation.mjs";
+import {
+  createPrecompressedAssetHandler,
+  loadPrecompressedAssets,
+} from "./lib/precompressed-assets.mjs";
 import { normalizeOriginVary } from "./lib/vary.mjs";
+import { DRAIN_SIGNAL, isDraining, startDraining } from "./server-drain.mjs";
 
 const DEFAULT_PORT = 3000;
+const FORCE_CLOSE_MS = 15_000;
 
 export { negotiatesOnAccept };
 
@@ -122,17 +129,134 @@ export function installFinalVariance(request, response) {
   if (accept) response.setHeader("Vary", "Accept");
 }
 
+/** @param {string | undefined} value */
+export function drainMsFrom(value) {
+  if (value === undefined || value === "") return 0;
+  const drainMs = Number(value);
+  if (!Number.isSafeInteger(drainMs) || drainMs < 0) {
+    throw new Error(`Invalid DOCS_SHUTDOWN_DRAIN_MS: ${value}`);
+  }
+  return drainMs;
+}
+
+/**
+ * Stops the server without cutting requests. The drain signal makes
+ * /api/ready fail; after `drainMs`, once Docker has marked the container
+ * unhealthy and Traefik has stopped routing to it, the server stops accepting
+ * connections and exits when its requests finish. SIGTERM and SIGINT skip the
+ * drain. Requests still open `forceMs` after the close are cut.
+ *
+ * @param {{
+ *   server: import("node:http").Server,
+ *   closeApp?: () => unknown,
+ *   drainMs: number,
+ *   forceMs?: number,
+ *   signals?: Pick<NodeJS.EventEmitter, "on">,
+ *   exit?: (code: number) => void,
+ *   log?: (message: string) => void,
+ * }} options
+ */
+export function installGracefulShutdown({
+  server,
+  closeApp,
+  drainMs,
+  forceMs = FORCE_CLOSE_MS,
+  signals = process,
+  exit = (code) => process.exit(code),
+  log = console.log,
+}) {
+  let closing = false;
+
+  function close(reason) {
+    if (closing) return;
+    closing = true;
+    log(`> Closing (${reason})`);
+    const force = setTimeout(() => {
+      log("> Closing: requests still open, cutting them");
+      server.closeAllConnections();
+      exit(1);
+    }, forceMs);
+    force.unref();
+    server.close(() => {
+      Promise.resolve()
+        .then(() => closeApp?.())
+        .catch((error) => console.error(error))
+        .finally(() => {
+          clearTimeout(force);
+          exit(0);
+        });
+    });
+  }
+
+  signals.on(DRAIN_SIGNAL, () => {
+    if (closing || isDraining()) return;
+    startDraining();
+    log(`> Draining for ${drainMs} ms`);
+    setTimeout(() => close("drained"), drainMs);
+  });
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    signals.on(signal, () => close(signal));
+  }
+
+  return {
+    /** Keep-alive sockets would otherwise hold the closing server open. */
+    isClosing: () => closing,
+  };
+}
+
+/**
+ * The server's request handler. Every response names the image's commit,
+ * which deploys wait for, and Vary is normalized. `serveAsset` answers first
+ * when it can (see createPrecompressedAssetHandler).
+ *
+ * @param {{
+ *   handle: (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse) => unknown,
+ *   isClosing: () => boolean,
+ *   version?: string,
+ *   serveAsset?: (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse) => boolean,
+ * }} options
+ */
+export function createRequestHandler({
+  handle,
+  isClosing,
+  version,
+  serveAsset,
+}) {
+  return function handleRequest(request, response) {
+    if (isClosing()) response.shouldKeepAlive = false;
+    if (version) response.setHeader("X-App-Version", version);
+    installFinalVariance(request, response);
+    if (serveAsset?.(request, response)) return;
+    handle(request, response);
+  };
+}
+
 async function start() {
   const port = portFrom(process.argv.slice(2));
   const hostname = process.env.LPM_DOCS_HOST || "0.0.0.0";
+  const drainMs = drainMsFrom(process.env.DOCS_SHUTDOWN_DRAIN_MS);
+  // The commit the image was built from; deploys wait until it's served.
+  const version = process.env.APP_VERSION;
   const app = next({ dev: false, hostname, port });
-  const handle = app.getRequestHandler();
 
-  await app.prepare();
-  createServer((request, response) => {
-    installFinalVariance(request, response);
-    handle(request, response);
-  }).listen(port, hostname, () => {
+  const [assets] = await Promise.all([
+    loadPrecompressedAssets(join(process.cwd(), ".next", "static")),
+    app.prepare(),
+  ]);
+  const server = createServer(
+    createRequestHandler({
+      handle: app.getRequestHandler(),
+      isClosing: () => shutdown.isClosing(),
+      version,
+      serveAsset: createPrecompressedAssetHandler(assets),
+    }),
+  );
+  const shutdown = installGracefulShutdown({
+    server,
+    closeApp: () => app.close(),
+    drainMs,
+  });
+  server.listen(port, hostname, () => {
     console.log(`> Ready on http://${hostname}:${port}`);
   });
 }

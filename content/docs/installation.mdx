@@ -15,7 +15,7 @@ LPM CLI stores user state and project files for the current user. A full command
 
 Some commands need one operating-system change. Run the normal command as your user. LPM CLI elevates only the restricted helper for that change.
 
-If a global npm install reports a permission error, configure a user-writable npm global prefix. You can also use Homebrew or the standalone installer.
+If a global npm install reports a permission error, see [npm](#npm) for how to give npm a folder you own, or use Homebrew or the standalone installer.
 
 An intentional root session is different from a user command through `sudo`. Root can manage root's own LPM CLI state when `SUDO_USER` is not set.
 
@@ -25,7 +25,7 @@ An intentional root session is different from a user command through `sudo`. Roo
 npm install -g @lpm-registry/cli
 ```
 
-Works on every currently supported platform, including Windows and x64 Alpine Linux. The npm package is a dependency-free launcher; npm installs the matching platform-native Rust package through `optionalDependencies`, then runs a small `postinstall` verifier that checks the native binary and wires the global command to it.
+Works on every currently supported platform, including Windows on x64 and ARM64, and x64 Alpine Linux. The npm package is a dependency-free launcher; npm installs the matching platform-native Rust package through `optionalDependencies`, then runs a small `postinstall` verifier that checks the native binary and wires the global command to it.
 
 GNU Linux x64 and ARM64 binaries require glibc 2.28 or newer (Debian 10+, Ubuntu 20.04+, and RHEL-compatible 8+). Linux x64 musl distributions use a separate binary.
 
@@ -36,6 +36,17 @@ npm install -g @lpm-registry/cli@nightly
 ```
 
 `latest` always points to stable; `nightly` points to the newest nightly snapshot.
+
+Install with `-g`. Without it, npm adds LPM CLI to the current project only, and `lpm` on your `PATH` stays whatever it was before. If `lpm --version` still shows an older version after a global install, an older copy comes first on your `PATH`. `which -a lpm` lists every copy.
+
+If npm stops with `EACCES: permission denied`, your global npm folder belongs to root, as it does when Node comes from the nodejs.org installer. Don't rerun the command with `sudo`. Use the [standalone installer](#standalone-installer-macos-linux) or [Homebrew](#homebrew-macos-linux) instead, or give npm a global folder you own and install again:
+
+```bash
+npm config set prefix ~/.npm-global
+export PATH="$HOME/.npm-global/bin:$PATH"
+```
+
+Add the `export` line to your shell profile, such as `~/.zshrc` or `~/.bashrc`, so new terminals find `lpm`.
 
 If your npm config omits optional dependencies (`--omit=optional`, `--no-optional`, or a package-manager policy), reinstall with optional dependencies enabled. If install scripts are disabled (`--ignore-scripts`), the JS launcher stays in place and resolves the native package at runtime, but first-run validation and zero-overhead Unix linking are skipped.
 
@@ -48,6 +59,8 @@ brew install lpm
 
 The formula auto-updates with every stable release.
 
+On macOS, the formula checks LPM's signature on the app with tools that ship with macOS and no connection to Apple, so it doesn't need Xcode.
+
 ## Standalone installer (macOS, Linux)
 
 ```bash
@@ -58,7 +71,15 @@ Downloads the latest binary into `~/.lpm/bin` and adds it to your `PATH` (`.zshr
 
 The installer creates a missing Fish configuration directory and quotes the installation path. Repeated runs do not append duplicate PATH entries. Open a new terminal to use the command.
 
-The installer always verifies the downloaded binary's SHA-256 digest against the release manifest. When `cosign` is available, it also authenticates that manifest against the release workflow's Sigstore identity; without `cosign`, the check proves consistency with the downloaded manifest but does not authenticate who produced it. The installer also refuses releases below its minimum security floor. Two recovery overrides exist for release incidents and broken bootstrap environments: `LPM_INSTALL_INSECURE=1` skips all integrity checks, while `LPM_INSTALL_MIN_VERSION_OVERRIDE=1` permits an older release but keeps the normal verification behavior.
+The installer always verifies the downloaded binary's SHA-256 digest against the release manifest. Before the new binary replaces an installed one, the installer runs it and checks that it reports the release's version.
+
+When `cosign` is available, the installer also verifies who signed the manifest, and refuses a release without a Sigstore bundle. A stable release must come from `release.yml` in `lpm-dev/rust-client`, run by hand on `main`. When the installer looks up the latest release itself, the signature must also be for that release's commit. A nightly must come from the same workflow on `main`, scheduled or started by hand. Most stable releases up to 0.76.5 were signed from their own tag instead.
+
+Without `cosign`, the check proves that the binary matches the downloaded manifest, but not who published it. On Linux, the installer says so. Set `LPM_INSTALL_REQUIRE_SIGSTORE=1` to refuse to install without that check. On macOS, the code signature and notarization checks below verify the publisher.
+
+The installer refuses releases older than its security floor, the latest release with security fixes. A nightly of the floor version was built before that release, so it is below the floor too. Two recovery overrides exist for release incidents and broken bootstrap environments: `LPM_INSTALL_INSECURE=1` skips all integrity checks, while `LPM_INSTALL_MIN_VERSION_OVERRIDE=1` permits an older release but keeps the normal verification behavior.
+
+On macOS, the installer also checks the app bundle's code signature, signing identity, notarization, entitlements, and provisioning profile. It uses only tools that ship with macOS, so it needs neither Xcode nor the Command Line Tools. It needs no connection to Apple either: `codesign` confirms the notarization from the ticket stapled to the app. `lpm self-update` checks a macOS update the same way.
 
 For Windows, use the npm installer above.
 
@@ -71,7 +92,7 @@ curl -fsSL https://cli.lpm.dev/install | LPM_INSTALL_CHANNEL=nightly sh
 Pin an exact stable or nightly GitHub release tag with `LPM_INSTALL_VERSION`:
 
 ```bash
-curl -fsSL https://cli.lpm.dev/install | LPM_INSTALL_VERSION=v0.71.0-nightly.20260728.42.d82ceea sh
+curl -fsSL https://cli.lpm.dev/install | LPM_INSTALL_VERSION=v0.88.0 sh
 ```
 
 ## From source (Cargo)
@@ -80,7 +101,15 @@ curl -fsSL https://cli.lpm.dev/install | LPM_INSTALL_VERSION=v0.71.0-nightly.202
 cargo install --git https://github.com/lpm-dev/rust-client lpm-cli
 ```
 
-Builds from the latest `main`. Requires Rust 1.94 or newer.
+Builds from the latest `main`. Requires Rust 1.99 or newer.
+
+On Windows, lifecycle scripts run in an AppContainer that the `lpm-sandbox-helper.exe` companion sets up. Without it, LPM CLI runs them only with the sandbox off: `--no-sandbox`, or `[sandbox] mode = "none"` in `lpm.toml` or `~/.lpm/config.toml`. Install it beside `lpm-rs.exe` from the same source:
+
+```powershell
+cargo install --git https://github.com/lpm-dev/rust-client lpm-sandbox --bin lpm-sandbox-helper
+```
+
+When the helper is missing, `lpm doctor --all` reports `sandbox_helper_missing` with the command for the running version.
 
 On ARM64 Alpine Linux, install the native build prerequisites first:
 
@@ -132,23 +161,27 @@ brew uninstall lpm && brew untap lpm-dev/lpm
 
 # Standalone
 rm -rf ~/.lpm/bin/lpm
-# Optional: also remove the global store and caches
+# Optional: also remove the LPM home (read the caution below first)
 rm -rf ~/.lpm
 ```
 
-`~/.lpm/` holds the global content-addressable store, caches, and config. Removing it is safe — LPM CLI will recreate what it needs on the next install.
+`~/.lpm/` is the LPM home. Besides the package store, caches, and configuration, it can hold your login state, local env secrets on Linux and Windows, the local root certificate authority, security approvals, and globally installed packages. Deleting it removes all of them. LPM CLI recreates the store and caches on the next install, but not your secrets or approvals.
+
+> **CAUTION:** Push or export local env secrets before you delete the LPM home. Deleting the directory does not remove LPM CLI's entries in the OS credential store, such as the macOS Keychain. Run `lpm logout --all` first to clear stored logins.
+
+With [`LPM_HOME`](/docs/reference/env-vars#filesystem-layout) set, the LPM home is that directory instead of `~/.lpm`.
 
 ## What got installed
 
 | Path | Contains |
 | --- | --- |
-| `~/.lpm/bin/lpm` | The binary itself (or a shim from npm/Homebrew) |
-| `~/.lpm/store/` | Content-addressable package store — extracted bytes (`objects/`) and per-graph wrapper directories (`links/`), shared across every project on this machine |
+| `~/.lpm/bin/` | The binary from the standalone installer, and the commands of globally installed packages |
+| `~/.lpm/store/` | Content-addressable package store, shared across every project on this machine. The default `v2/` layout keeps extracted package contents (`objects/`) and per-graph link directories (`links/`) |
 | `~/.lpm/cache/` | Ephemeral metadata and download caches |
 | `~/.lpm/global/` | Globally-installed CLIs (`lpm install -g …`) |
 | `~/.lpm/config.toml` | User-level config (created on demand) |
 
-See [Reference → Configuration](/docs/reference) for what lives where.
+See [Files LPM CLI creates](/docs/project-files#the-lpm-home) for the rest of the LPM home, and for the files LPM CLI writes in a project.
 
 ## Next
 
