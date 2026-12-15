@@ -66,9 +66,9 @@ If the `BROWSER` environment variable is set, LPM CLI opens the page with the co
 
 For example, `BROWSER=false lpm login` opens no browser and shows the URL.
 
-The browser must run on the CLI host. If it does not open, copy the displayed URL into that host's browser.
+The browser must run on the same host as LPM CLI, because the sign-in returns to a local callback on that host. If the browser does not open, copy the displayed URL into a browser on that host.
 
-For SSH, containers, or authorization from another device, use `lpm login --device`.
+To sign in over SSH, in a container, or from another device, use [`lpm login --device`](#authorize-another-host).
 
 LPM CLI verifies and saves the returned session. Future protected commands can refresh its access token automatically.
 
@@ -99,44 +99,44 @@ The authorization-code exchange has a 30-second timeout and refuses redirects. I
 
 ## Authorize another host
 
-Run this command on the host that needs credentials:
+Use the device sign-in when LPM CLI and the browser run on different machines. For example, LPM CLI runs on an SSH host or in a container, and you approve on your computer or phone. Run this command on the host that needs credentials:
 
 ```bash
 lpm login --device
 ```
 
-Open the displayed link on your computer or phone. Check that the request code matches the CLI output.
-Complete sign-in and MFA, then select **Authorize CLI**.
+The command shows a link, a request code, and a login ID. If a valid session already exists, the command reports it and starts no request. To approve the request:
 
-The CLI polls the registry and saves the session on the requesting host. This flow needs outbound HTTPS access only.
-It does not open a browser or require a callback port on that host.
+1. Open the link in a browser on any device, for example your computer or phone.
+2. Make sure that the request code on the page matches the request code in the CLI output.
+3. Sign in. If LPM.dev asks for an MFA code, enter it.
+4. Select **Authorize CLI**.
 
-The request expires after ten minutes. After browser approval, complete sign-in within 60 seconds.
-Select **Decline CLI access** to stop the request without creating credentials.
+LPM CLI asks the registry for the result every 3 seconds, or at a longer interval if the registry asks for one. After you approve, LPM CLI saves the session on the host that ran the command. That host needs only outbound HTTPS access to the registry. LPM CLI opens no browser and no callback port on it.
 
-If the CLI stops before approval, resume with its displayed login ID:
+The request expires after 10 minutes. After you approve in the browser, LPM CLI must complete the sign-in within 60 seconds. To stop the request without creating credentials, select **Decline CLI access**.
+
+If the command stops before the sign-in completes, resume with the login ID that it showed:
 
 ```bash
 lpm login --complete <LOGIN_ID>
 ```
 
-Use the same host, user, `LPM_HOME`, and `--registry` value. If approval expires or credential delivery fails, start a new request.
-The CLI removes completed requests and requests whose denial it receives.
-It removes expired records when you complete a request or start another device sign-in.
+LPM CLI keeps the pending request in the LPM home of that host. Run `lpm login --complete` on the same host, as the same user, with the same `LPM_HOME` and `--registry` value. If the approval expires or the session does not arrive, start a new request with `lpm login --device`.
 
-These modes require a registry server that supports cross-device sign-in. The local browser flow remains available for older servers.
+LPM CLI deletes the saved request when the sign-in completes. It also deletes the request when the registry reports that the request was declined or already used. If you try to complete an expired request, LPM CLI deletes it. Each `lpm login --device` also deletes all expired requests.
+
+`--device` and `--complete` need a registry server that supports cross-device sign-in. With an older server, the command fails. Use the local browser sign-in, `lpm login`, instead.
 
 ### Web, desktop, and mobile clients
 
-Start a request on the execution host:
+An app can run the device sign-in with JSON output. It starts the request with one call and completes it with later calls. Start a request on the host that runs LPM CLI:
 
 ```bash
 lpm login --device --json
 ```
 
-The command returns one JSON object, then exits.
-If a valid session exists, it returns the completed login result instead.
-Otherwise, it returns a pending request:
+The command prints one JSON object and exits. If a valid session exists, the object is the completed login result. Otherwise, it is a pending request:
 
 ```json
 {
@@ -151,25 +151,25 @@ Otherwise, it returns a pending request:
 }
 ```
 
-Display `verification_uri` and `request_code` in the client. Keep the private request record on the execution host.
-The output contains no access token, refresh token, or private verifier.
+Show `verification_uri` and `request_code` to the user in your app. The private request record stays on the host that runs LPM CLI. The output contains no access token, refresh token, or private verifier.
 
-After browser approval, complete the request on that host:
+After the user approves in the browser, complete the request on the same host:
 
 ```bash
 lpm login --complete <LOGIN_ID> --json
 ```
 
-Each JSON completion call polls once. A pending result includes the same login ID and a polling interval in seconds.
-Wait at least `interval` seconds before another call. `expires_at` is a Unix timestamp in seconds.
-A completed result uses the normal login fields: `success`, `username`, `registry`, `storage_backend`, and `storage_degraded`.
+With `--json`, each `--complete` call asks the registry once and exits. While the request is pending, the call prints the pending request again, with the same login ID. `interval` is the number of seconds to wait before the next call. `expires_at` is a Unix timestamp in seconds. A completed result has the normal login fields: `success`, `username`, `registry`, `storage_backend`, and `storage_degraded`.
 
-Rate limits return `rate_limited`. Temporary server failures return an error and preserve the request for another call.
-Declined or consumed requests return an error and remove the local request record.
+The call fails in these cases:
 
-Plain `lpm login --json` reuses a valid saved session. Without that session, it returns instructions for the device flow.
+- The registry limits the rate of requests. The error code is `rate_limited`, and LPM CLI keeps the request.
+- The server fails for a short time. LPM CLI keeps the request for another call.
+- The request was declined or already used. LPM CLI deletes the saved request.
 
-For unattended CI jobs, pass `LPM_TOKEN` directly to protected commands. The device flow still requires a person to approve access.
+`lpm login --json` without `--device` reuses a valid saved session. Without one, it fails with a message that names the device sign-in commands.
+
+The device sign-in needs a person to approve it. For [CI jobs](#use-credentials-in-ci) that run without a person, pass `LPM_TOKEN` to the commands that need it.
 
 ## Sign in to npm
 
@@ -418,8 +418,8 @@ For CI, remove or replace the token in the job's secret configuration.
 
 | Flag | Effect |
 | --- | --- |
-| `--device` | Authorize this host from any browser. With `--json`, return a pending request and exit. |
-| `--complete <LOGIN_ID>` | Resume a device request on this host. With `--json`, poll once. |
+| `--device` | Authorize this host from a browser on any device. With `--json`, print a pending request and exit. |
+| `--complete <LOGIN_ID>` | Complete or resume a device request on this host. With `--json`, ask the registry once and exit. |
 | `--npm` | Select npm authentication. |
 | `--github` | Select GitHub Packages authentication. |
 | `--gitlab` | Select GitLab Packages authentication. |
