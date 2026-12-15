@@ -6,9 +6,9 @@ description: "Sign in to package registries, inspect credentials, and clear or r
 Use these commands to authenticate private installs and publishing, check your account, or remove saved credentials.
 
 ```bash
-lpm login [--npm | --github | --gitlab | --login-registry <URL> | --socket] [--token <TOKEN>] [--save-env-token]
+lpm login [--npm | --github | --gitlab | --login-registry <URL> | --socket | --vercel] [--token <TOKEN>] [--save-env-token]
 lpm whoami
-lpm logout [--npm] [--github] [--gitlab] [--socket] [--logout-registry <URL>] [--all] [--revoke]
+lpm logout [--npm] [--github] [--gitlab] [--socket] [--vercel] [--logout-registry <URL>] [--all] [--revoke]
 ```
 
 Public package installs do not require login. LPM CLI supports npm, LPM.dev Registry, and private registries through [registry configuration](/docs/registries).
@@ -43,6 +43,7 @@ Saved logins belong to the LPM home: `~/.lpm`, or the directory that [`LPM_HOME`
 | GitLab Packages | `lpm login --gitlab` | Use an environment token, `glab`, or a saved fallback. |
 | Custom npm-compatible registry | `lpm login --login-registry <URL>` | Save a token scoped to that registry URL and path. |
 | Socket.dev | `lpm login --socket` | Save a Socket.dev API token for the Socket.dev firewall and the check of dependency skills. |
+| Vercel | `lpm login --vercel` | Check a Vercel access token with Vercel, and save it for Vercel Remote Cache. |
 
 Choose one login target. Explicit tokens require a third-party target; plain browser login rejects `--token`.
 
@@ -211,6 +212,68 @@ LPM CLI confirms the token with Socket.dev's API and stores it with your other c
 
 In CI, set `SOCKET_CLI_API_TOKEN` instead. `lpm login --socket` refuses to run while `LPM_SOCKET_API_URL` is set, because LPM CLI sends the stored token only to Socket.dev's own API.
 
+## Store a Vercel token
+
+The [`vercel` remote cache provider](/docs/infra/remote-cache#vercel-remote-cache) keeps task results in Vercel Remote Cache. On your own machine, the provider can use a Vercel access token that `lpm login --vercel` stores:
+
+```bash
+lpm login --vercel
+lpm login --vercel --token <TOKEN> --json
+```
+
+In an interactive terminal without `--token`, LPM CLI opens [vercel.com/account/settings/tokens](https://vercel.com/account/settings/tokens). It then asks for the token and hides what you type. Create the token on that page, and scope it to the team whose Remote Cache you use.
+
+In JSON mode or a non-interactive shell, you must pass `--token`. Without it, the command exits with code `2` and a [`usage`](/docs/reference/exit-codes#usage-errors) error:
+
+```
+pass a Vercel access token with `--token`, or set TURBO_TOKEN instead of storing one
+```
+
+Before LPM CLI stores the token, it asks Vercel for these facts:
+
+- The account of the token
+- The teams that the token can use
+- The team that the token is scoped to, if any
+- The Remote Cache status of that team
+
+If Vercel refuses the token, the command fails with the `forbidden` error code and stores nothing. For a token that is not valid, the message is `Vercel refused the token: the token isn't valid or has expired`. LPM CLI stores an accepted token in the OS keychain, or in the encrypted file fallback.
+
+The login does not change `lpm.json`. To select the provider, use [`lpm config vercel`](/docs/infra/config#vercel-remote-cache) or set [`remoteCache.provider`](/docs/reference/lpm-json#remotecache). If the `lpm.json` of a project names no team, the project uses the team that the token is scoped to.
+
+```json
+{
+  "success": true,
+  "provider": "vercel",
+  "method": "token",
+  "user": "ada",
+  "team": {
+    "id": "team_9Xc2Lq7RtV4mBn8KpZ1wYs3D",
+    "slug": "acme"
+  },
+  "teams": [
+    {
+      "id": "team_9Xc2Lq7RtV4mBn8KpZ1wYs3D",
+      "slug": "acme"
+    }
+  ],
+  "remote_cache": "enabled",
+  "storage_backend": "keychain",
+  "storage_degraded": false
+}
+```
+
+- `team` is the team that the token is scoped to. It is `null` if the token is not scoped to one team.
+- `teams` lists the teams that the token can use.
+- `remote_cache` is the Remote Cache status that Vercel reports, or `null` if Vercel reports none.
+
+In a terminal, LPM CLI warns if the Remote Cache of the scoped team is not `enabled`.
+
+In CI, set `TURBO_TOKEN` instead. `TURBO_TOKEN` and `VERCEL_ARTIFACTS_TOKEN` come before the stored token. LPM CLI checks and sends its stored token only with the API of Vercel. So if [`LPM_VERCEL_API_URL`](/docs/reference/env-vars#remote-task-cache) is set, `lpm login --vercel` fails:
+
+```
+LPM_VERCEL_API_URL is set, and LPM checks the Vercel token it stores only with Vercel's own API; unset it to log in, or set TURBO_TOKEN for that endpoint instead
+```
+
 ## Use credentials in CI
 
 Browser login is not a token-import workflow. Give protected package commands the appropriate environment credential:
@@ -258,6 +321,23 @@ Human output masks the email address. JSON includes the full address.
 
 The third-party registry list reports credential availability; it does not test each credential with its provider.
 
+After the registries, an `integrations` section lists Socket.dev and Vercel if LPM CLI has a credential for them. Each status names the source of the credential, as the registry list does. Examples are `configured (env: TURBO_TOKEN)` and `configured (keychain)`. A stored Vercel login shows its account and team, such as `ada (access token, team acme)`. For Vercel, `TURBO_TOKEN` comes first, then `VERCEL_ARTIFACTS_TOKEN`, then the stored login, as in remote cache requests. LPM CLI does not test these credentials either.
+
+The JSON output lists them in `integrations`, with `name` set to `socket.dev` or `vercel.com`. If LPM CLI has neither credential, the list is empty. For a credential from the environment, `storage_backend` is `null`:
+
+```json
+{
+  "integrations": [
+    {
+      "name": "vercel.com",
+      "status": "ada (access token, team acme)",
+      "storage_backend": "keychain",
+      "storage_degraded": false
+    }
+  ]
+}
+```
+
 Without local LPM.dev Registry authentication, human output shows login guidance and succeeds. JSON mode returns an authentication error.
 
 ## Log out
@@ -268,14 +348,24 @@ lpm logout --npm
 lpm logout --github --gitlab
 lpm logout --logout-registry https://npm.example.com/team/
 lpm logout --socket
+lpm logout --vercel
 lpm logout --all
 ```
 
 Plain logout clears the saved session for the selected LPM-compatible registry. Third-party flags clear their selected saved credentials; you can combine them.
 
-`--all` clears that LPM-compatible session, supported third-party and custom credentials, and the Socket.dev token. It does not select every saved browser-registry session.
+`--all` clears these credentials:
+
+- The session for the selected LPM-compatible registry
+- Supported third-party and custom registry credentials
+- The Socket.dev token
+- The Vercel token
+
+It does not select every saved browser-registry session.
 
 `--socket` removes the stored Socket.dev token and leaves the Socket.dev settings as they are. With the firewall still on, installs warn that nothing is checked.
+
+`--vercel` removes the stored Vercel token and does not change `lpm.json`. `TURBO_TOKEN` and `VERCEL_ARTIFACTS_TOKEN` still work. If neither is set, a project that uses Vercel Remote Cache runs its tasks without the remote cache and shows a warning.
 
 GitHub and GitLab logout removes only fallbacks saved by LPM CLI. It does not sign out of `gh` or `glab`.
 
@@ -344,6 +434,8 @@ For CI, remove or replace the token in the job's secret configuration.
 | `--github` | Select GitHub Packages authentication. |
 | `--gitlab` | Select GitLab Packages authentication. |
 | `--login-registry <URL>` | Store a custom npm-compatible registry token. |
+| `--socket` | Store a Socket.dev API token. |
+| `--vercel` | Check and store a Vercel access token for Vercel Remote Cache. |
 | `--token <TOKEN>` | Store an explicit token for the selected third-party target. |
 | `--save-env-token` | Import `GITHUB_TOKEN` or `GITLAB_TOKEN` into secure storage. |
 
@@ -355,6 +447,8 @@ For CI, remove or replace the token in the job's secret configuration.
 | `--github` | Clear the saved GitHub fallback. |
 | `--gitlab` | Clear the saved GitLab fallback. |
 | `--logout-registry <URL>` | Clear one custom registry credential. |
+| `--socket` | Clear the stored Socket.dev token. |
+| `--vercel` | Clear the stored Vercel token. |
 | `--all` | Clear the selected browser session and supported third-party credentials. |
 | `--revoke` | Also revoke the selected browser session and browser pairings. |
 
