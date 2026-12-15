@@ -241,7 +241,7 @@ After a manual system-library change, use `lpm rebuild --strict-sandbox --force`
 
 ## Sandbox
 
-The default sandbox limits filesystem writes and filters the environment. Strict mode also denies outbound network access.
+The default sandbox limits filesystem writes and filters the environment. Strict mode also denies outbound network access. On macOS, strict mode also refuses the system services that reach the network for a script. Examples are background downloads, name lookups, certificate fetches, and Kerberos. As a result, a script in strict mode cannot check whether a certificate is trusted. It also cannot query directory services such as LDAP. It can still parse certificates, look up users and groups, and compile with `clang` and `swiftc`.
 
 ```bash
 lpm rebuild --strict-sandbox
@@ -257,6 +257,14 @@ lpm rebuild --strict-sandbox
 Weaker modes require signed authorization. `--no-sandbox` conflicts with strict and diagnostic modes.
 
 A clean diagnostic run does not prove that a strict sandbox run will succeed.
+
+To see what the diagnostic mode reports on macOS, start this command in another terminal before the run:
+
+```bash
+/usr/bin/log stream --style compact --predicate 'senderImagePath CONTAINS "Sandbox"'
+```
+
+Each report line reads `Sandbox: <process>(<pid>)`. Recent macOS versions do not keep these reports for `log show`. Type the full `/usr/bin/log` path, because zsh has a `log` command of its own. macOS lets only administrator accounts read the log. On a standard account, ask an administrator to run the command. The stream of the administrator also shows the reports from your runs.
 
 ### The project's `.lpm` directory
 
@@ -278,10 +286,72 @@ Dependency scripts can't write the project's `.husky` directory, because git run
 
 On macOS, scripts can't read or change the clipboard. It may hold a password you just copied, or the command you're about to paste into a shell.
 
+### Apps and helper services
+
+On macOS, scripts cannot open apps, or send apps Apple Events or synthetic input. They also cannot start XPC services. An XPC service is a helper process bundled in an app or a framework.
+
+Scripts also cannot ask macOS to run code for them later or in another process. They cannot do these things:
+
+- Add background items or login items.
+- Ask LaunchServices or PlugInKit to record an app or an extension.
+- Install packages with `installer`.
+- Run your shortcuts.
+- Use the simulator and device services of Xcode.
+
+macOS runs such code outside the sandbox, with your permissions. Without these limits, a package can ship an app that escapes the sandbox. The diagnostic mode also refuses these requests. But the diagnostic mode does not confine file writes, so it does not protect you. A script in the diagnostic mode can still leave files that run later, such as a launch agent or a shell startup file.
+
+For this reason, scripts cannot use the features that frameworks run in their helpers:
+
+- Compiling Metal shaders at runtime.
+- Rendering with Core Image. The process of the script stops.
+- Encoding video with the hardware encoders of VideoToolbox.
+- Some HEIC and AVIF image decoding through ImageIO.
+- Converting HTML with `textutil` or `NSAttributedString`. The conversion produces nothing.
+
+Hardware video decoding falls back to software.
+
+### Developer tools
+
+On macOS, scripts build with the developer tools that `xcode-select` selects. These are the tools of Xcode or of the Command Line Tools. As a result, `cc`, `make`, `python3`, and `git` work as they do in your shell. This is also true in the diagnostic mode. With Xcode selected, a script can read Xcode and run the programs in its developer directory. If you approve `passEnv` for `DEVELOPER_DIR`, scripts use the Xcode or the Command Line Tools that it names.
+
+Scripts cannot use the services that the tools of Xcode drive:
+
+- Simulators and paired devices.
+- Testing.
+- Previews.
+- The Game Mode setting.
+- Downloading and removing components.
+
+In the sandbox, a script cannot ask macOS to install the Command Line Tools. As a result, on a Mac without developer tools, a build that uses the Apple compilers fails.
+
+If a script exits with an error code and the Apple build tools cannot run, LPM CLI says what to do:
+
+- If the Command Line Tools are not installed, install them with `xcode-select --install`.
+- If the selected Xcode holds no build tools, select installed tools with `xcode-select`.
+- If an approved `DEVELOPER_DIR` names no tools, correct it or unset it.
+
+LPM CLI then says how to retry:
+
+- After `lpm rebuild`, run `lpm rebuild` for the package.
+- After an install, run the same command again.
+- After a publish script fails before the upload starts, run the same command again.
+
 ### The Keychain
 
 On macOS, scripts can't reach the Keychain. A script can't read your env values, your registry tokens, or other Keychain items, even through another program. Keychain files (`.keychain`, `.keychain-db`, in any case) are unreadable anywhere a script could otherwise read, such as its temporary directory, except the system's own, and scripts can't rename them. LPM CLI recognizes keychain files by those names, so a keychain file saved under another name isn't covered. An `lpm env` command inside a script fails and says that the sandbox closed the Keychain.
 The system's trusted root certificates stay readable, so scripts can still make HTTPS requests.
+
+### Local services
+
+On macOS, scripts cannot connect to the Unix sockets of other programs on your Mac. A Unix socket is a file that a local program accepts connections on. Examples are a Docker daemon, your SSH agent, and the apps that keep sockets in your temporary directory. These programs act with your permissions, outside the sandbox.
+
+A script can still connect to these sockets:
+
+- Sockets in its own directories.
+- The system services for name lookup and logging.
+- A socket that a variable names, if you approve `passEnv` for that variable, such as `SSH_AUTH_SOCK`. This does not apply if the path goes through a link inside a folder that scripts can change.
+
+A socket inside a folder that scripts can write, such as `~/.cache`, stays within reach. The reason is that a script can move the socket into its own directory. Strict mode refuses every socket. Scripts whose build output LPM CLI caches cannot reach approved sockets. The diagnostic mode (`--sandbox-log`) lets a refused socket connection through and reports it, as it does for other accesses outside the sandbox.
 
 ### Project reads and environment variables
 
