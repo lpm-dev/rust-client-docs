@@ -203,6 +203,35 @@ If LPM.dev Registry refuses a member in its preflight, the release stops. The er
 
 `--dry-run` prepares every member and examines the version on each target. It does not upload. It does not ask LPM.dev Registry about storage or the private-package limit, which the upload of each member adds to. As a result, a release that passes a dry run can still stop before it is complete.
 
+### Trusted Publishing in CI
+
+In CI, a release publishes to LPM.dev Registry through the OIDC token of the job, as [`lpm publish`](/docs/packages/publish#lpmdev-registry-trusted-publishing) does. LPM.dev Registry exchanges each OIDC token once. So the release makes one exchange for each LPM.dev Registry package:
+
+- The preflight of each package exchanges an OIDC token for a publish token. The upload of the package uses that publish token. A package whose version LPM.dev Registry already has still takes one exchange. A dry run also exchanges.
+- In GitHub Actions, LPM CLI asks the runtime for a new OIDC token for each exchange. If the publish token from the preflight expires within 10 minutes, the upload exchanges a new token instead. If that exchange fails, the upload uses the preflight token while it has more than one minute left.
+- LPM.dev Registry can rate-limit an exchange and tell LPM CLI how long to wait. If the wait is 60 seconds or less, LPM CLI warns, waits, and sends the same token again, up to two times. LPM.dev Registry allows 10 exchanges a minute for each repository. So a release of more than 10 packages still goes through, also when another job uses some of that minute.
+
+A token that the job set covers one LPM.dev Registry package, for example `LPM_OIDC_TOKEN` from GitLab. With such a token, LPM CLI refuses a release of more than one such package with `publish`, dry runs included. The refusal comes before any exchange. A package marked `private` does not count.
+
+The refusal also comes before any lifecycle script runs, in these cases:
+
+- The target flags choose the registries.
+- No package has a `prepublishOnly`, `prepack`, or `prepare` script.
+- You pass `--ignore-scripts`.
+
+In other cases, those scripts can still change the `lpm.json` of a package. So the release counts the packages after the scripts run. To release more than one LPM.dev Registry package, do one of these:
+
+- Release each package from a separate job with `--filter`.
+- Unset the variable and set `LPM_TOKEN` to a publish token.
+- In GitHub Actions, leave `LPM_OIDC_TOKEN` unset in a job with `permissions: id-token: write`. LPM CLI then asks the runtime for a new token for each package.
+
+```bash
+# One LPM.dev Registry package for each GitLab job
+lpm release publish --filter core --lpm --ignore-scripts --yes --json
+```
+
+With such a token, a release with one LPM.dev Registry package goes ahead, also when its other packages go to other registries. The upload uses the publish token from the preflight while that token is still valid. If the token expired first, the release stops and says so. Run the job again for a new token.
+
 ### Lifecycle scripts
 
 Publishing can run these scripts from each selected member:
