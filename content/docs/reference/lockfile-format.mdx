@@ -203,19 +203,19 @@ A dependency entry uses `<local-name>@<version>`. For local, tarball, or Git tar
 The matching exact target selects the package instance.
 
 Dependency-target keys must match dependency-local names. Peer-target keys must match peer-local names.
-
-`optional = true` marks a peer edge the consumer declares optional in `peerDependenciesMeta`. Such an edge doesn't make its provider required: with `--omit=optional`, an optional dependency that only optional peer edges reach is left out, along with those edges. Entries written before schema 14 don't record it, so their peer edges count as required until LPM CLI resolves them again. See [Schema upgrades and recovery](#schema-upgrades-and-recovery).
 Each target must exist in the same standalone graph or importer selection.
 
 Packages can share a name, version, and archive but need different instances because their dependency or peer targets differ.
 Missing, ambiguous, or inconsistent targets fail validation.
+
+`optional = true` marks a peer edge that the consumer declares optional in `peerDependenciesMeta`. Such an edge does not make its provider required. With `--omit=optional`, LPM CLI leaves out an optional dependency that only optional peer edges reach. It also removes those edges. Entries from an older LPM CLI do not record the flag. Their peer edges count as required until LPM CLI resolves them again. See [Schema upgrades and recovery](#schema-upgrades-and-recovery).
 
 ### Platform and engine checks
 
 LPM CLI applies `os`, `cpu`, and `libc` restrictions again when it reuses the lockfile.
 It skips incompatible optional packages. Incompatible required packages fail the install.
 
-In schema 14 and later, LPM CLI has checked the `libc` field of each Linux native row against the registry. For older files, see [Schema 13 lockfiles](#schema-13-lockfiles).
+In a file at schema 14 or later, each Linux native row records the `libc` restriction that the registry gives. For older files, see [Schema 13 lockfiles](#schema-13-lockfiles).
 
 Dependency Node.js requirements are checked against the effective runtime and `engine-strict` setting.
 See [npm compatibility](/docs/packages/npm-compatibility).
@@ -341,17 +341,23 @@ Review source changes, integrity changes, new dependencies, and publication evid
 ## Schema upgrades and recovery
 
 `lockfile-version` identifies the file schema, rather than the CLI release. Older clients reject unsupported newer schemas.
-LPM CLI 0.90.0 and earlier releases reject schemas 14 and 15, and builds that write schema 14 reject schema 15 and a schema 14 file that marks an optional peer edge. Update LPM CLI on every machine and CI job that reads the lockfile before you commit a schema 14 or 15 file.
+LPM CLI 0.90.0 and earlier releases reject schemas 14 and 15. A build that writes schema 14 rejects schema 15. It also rejects a schema 14 workspace file that marks an optional peer edge. Before you commit a schema 14 or 15 file, update LPM CLI in every place that reads the lockfile. This includes each machine and each CI job.
 
-Schema 15 records, for every entry, which peer edges are optional, which older files never did. An install therefore writes a schema 13 or 14 file that has peer edges as schema 14 at most until LPM CLI resolves again the packages that declare them. A schema 14 file marks the optional edges of the entries resolved since, so a frozen install sets up what the install that wrote it did; the other entries' peer edges count as required:
+Schema 15 records which peer edges of each entry are [optional](#dependency-and-peer-targets). Older files never recorded this. So when an install rewrites a schema 13 or 14 file that has peer edges, it writes schema 14 at most. The file stays at schema 14 until LPM CLI resolves again the packages that declare these edges.
 
-- A dependency change that resolves the graph again, or `lpm install --force`, records every edge.
-- [lpm add](/docs/packages/add) reads the flag from the manifest of each package it keeps.
-- In a workspace, the file moves to schema 15 once no importer keeps entries from the older file that have peer edges.
+In a schema 14 file, only the entries that LPM CLI resolved again mark their optional edges. So a frozen install sets up the same packages as the install that wrote the file. The peer edges of the other entries count as required. These installs record the missing flags:
 
-A file without peer edges moves to schema 15 with the next online install. An entry has the same address in schema 14 and 15, and entries without an optional peer edge keep their addresses. A resolution while a Linux native row's `libc` is still unconfirmed writes schema 13, which records no optional edges either; once the row is confirmed, the file moves to schema 14, and the next resolution, such as `lpm install --force`, records the edges.
+- An install after a dependency change that resolves the graph again records every edge.
+- `lpm install --force` records every edge.
+- `lpm install <pkg>` can add a package and keep the other entries. It then reads the flag of each kept entry from the manifest of that entry.
 
-Frozen and offline installs require schema 13 or later, which records the exact-instance graph. They accept schema 13 without rewriting it. See [Schema 13 lockfiles](#schema-13-lockfiles).
+In a workspace, the file moves to schema 15 when no importer keeps entries with peer edges from the older file.
+
+A file without peer edges moves to schema 15 with the next online install. A workspace entry has the same content address in schemas 14 and 15. An entry without an optional peer edge has the same content address in schema 13 too.
+
+If the `libc` restriction of a Linux native row is still unconfirmed, a resolution writes schema 13. Schema 13 records no optional edges either. When the registry confirms the row, the file moves to schema 14. The next resolution, such as `lpm install --force`, then records the edges.
+
+Frozen and offline installs require schema 13 or later. Schema 13 is the first schema that records the exact-instance graph. These installs accept a schema 13 file and do not rewrite it. See [Schema 13 lockfiles](#schema-13-lockfiles).
 
 For a file older than schema 13, run an online install before CI or offline use:
 
@@ -372,20 +378,43 @@ See [lpm migrate](/docs/packages/migrate#converted-files-and-installation) for s
 
 ### Schema 13 lockfiles
 
-LPM CLI 0.90.0 could lock a Linux native build from npm's abbreviated package metadata, which has no `libc` field. Such a row has no `libc` restriction, so the package installs on glibc and musl hosts alike. A glibc host can then get the musl build next to the glibc build, or the reverse. Schema 14 and later mark a file in which LPM CLI has checked these rows.
+In some installs, LPM CLI 0.90.0 locked a Linux native build from the abbreviated package metadata of npm. This short form of the metadata has no `libc` field. The row then has no `libc` restriction, so the package installs on glibc hosts and on musl hosts. A glibc host can then get the musl build next to the glibc build, or the reverse. A file at schema 14 or later has no such rows.
 
-LPM CLI repairs older files automatically. Before a command uses a lockfile older than schema 14, it looks up each row that could have lost `libc`. Such a row comes from `registry.npmjs.org`, restricts `os` or `cpu`, can install on Linux, and records no `libc`. Rows of `@lpm.dev` packages are never looked up on npm. LPM CLI reads the registry metadata of that version and accepts it only when its integrity matches the row's integrity.
+LPM CLI repairs older files automatically. Before a command uses a lockfile older than schema 14, LPM CLI looks up each row that can lack its `libc` restriction. A row can lack it when all of these are true:
 
-The check runs in every command that installs from `lpm.lock`, such as [lpm install](/docs/packages/install), [lpm ci](/docs/packages/install#frozen-lockfile-and-ci), [lpm add](/docs/packages/add), [lpm upgrade](/docs/packages/upgrade), [lpm tidy](/docs/packages/tidy), [lpm audit fix](/docs/packages/audit#fixing-vulnerabilities), and [lpm deploy](/docs/packages/workspaces#lpm-deploy). [lpm fetch](/docs/packages/fetch) runs it so that the offline install after it can use the answers.
+- The row comes from `registry.npmjs.org`.
+- The row restricts `os` or `cpu`.
+- The row can install on Linux.
+- The row records no `libc`.
+
+LPM CLI never looks up an `@lpm.dev` package on npm. For each row, LPM CLI reads the registry metadata of the locked version. It accepts the answer only when the integrity in the metadata matches the integrity in the row.
+
+The lookup runs in every command that installs from `lpm.lock`. These commands include:
+
+- [lpm install](/docs/packages/install)
+- [lpm ci](/docs/packages/install#frozen-lockfile-and-ci)
+- [lpm add](/docs/packages/add)
+- [lpm upgrade](/docs/packages/upgrade)
+- [lpm tidy](/docs/packages/tidy)
+- [lpm audit fix](/docs/packages/audit#fixing-vulnerabilities)
+- [lpm deploy](/docs/packages/workspaces#lpm-deploy)
+
+[lpm fetch](/docs/packages/fetch) also runs the lookup. It saves the answers for the offline install that comes after it.
 
 | Command | Result |
 | --- | --- |
-| Online install | Fills in the recovered `libc` values. Writes the lockfile at schema 14 or later when every row is confirmed. |
-| Frozen install (`lpm ci`, `--frozen-lockfile`, or CI's automatic frozen mode) | Uses the recovered values in memory. `lpm.lock` stays at schema 13. |
-| Offline install (`--offline`) | Uses only [saved answers](#saved-libc-answers) and sends no request. |
-| `lpm fetch` | [Saves](#saved-libc-answers) the recovered values for the offline install that follows. Still stores every build that the rows as written can select, and never writes `lpm.lock`. |
+| Online install | Fills in the recovered `libc` values. Writes the lockfile at schema 14 or later when the registry confirms every row. |
+| Frozen install (`lpm ci`, `--frozen-lockfile`, or the automatic frozen mode in CI) | Uses the recovered values in memory. `lpm.lock` stays at schema 13. |
+| Offline install (`--offline`) | Uses only the [saved answers](#saved-libc-answers) and sends no request. |
+| `lpm fetch` | [Saves](#saved-libc-answers) the recovered values for the offline install that comes next. Stores every build that the unchanged rows can select. Never writes `lpm.lock`. |
 
-If LPM CLI cannot confirm a row, the lockfile keeps schema 13 and the next install asks again. This happens, for example, when LPM CLI cannot reach the registry, when the registry metadata describes a different artifact, or when `.npmrc` now routes the package to another registry. Commands that change `lpm.lock` without installing, such as [lpm uninstall](/docs/packages/uninstall), also keep schema 13.
+If LPM CLI cannot confirm a row, the lockfile stays at schema 13, and the next install asks again. For example, LPM CLI cannot confirm a row in these cases:
+
+- LPM CLI cannot connect to the registry.
+- The registry metadata describes a different tarball than the one that the row locks.
+- `.npmrc` now routes the package to a different registry.
+
+Commands that change `lpm.lock` but do not install, such as [lpm uninstall](/docs/packages/uninstall), also keep schema 13.
 
 The command reports what it found:
 
@@ -395,11 +424,11 @@ The command reports what it found:
 ! No cached libc restriction for 1 Linux native package in lpm.lock. Offline, they may install for both glibc and musl; an online install confirms them.
 ```
 
-The last warning comes from an offline install without a saved answer. `lpm fetch` reports the same cases in its own words, since it leaves `lpm.lock` to the next install. With `--json`, the command reports the counts in [`lockfile_libc`](/docs/packages/install#recovered-libc-restrictions) and the warnings in `warnings`.
+An offline install prints the last warning when it has no saved answer for a row. `lpm fetch` reports the same cases with different messages, because it leaves `lpm.lock` to the next install. With `--json`, the command reports the counts in [`lockfile_libc`](/docs/packages/install#recovered-libc-restrictions) and the warnings in `warnings`.
 
-Commands that read the installed tree, such as [lpm licenses](/docs/packages/licenses), [lpm sbom](/docs/packages/sbom), and [lpm audit](/docs/packages/audit), treat an optional native row of a schema 13 file as skipped for this platform when it isn't installed, since a frozen install may have left it out.
+Some commands read the installed tree, such as [lpm licenses](/docs/packages/licenses), [lpm sbom](/docs/packages/sbom), and [lpm audit](/docs/packages/audit). A frozen install can leave out an optional Linux native row of a schema 13 file. If such a row is not installed, these commands treat it as skipped for this platform.
 
-To end the checks in frozen and offline jobs, run an online install once and commit the file it writes, at schema 14 or later:
+To stop these lookups in frozen and offline jobs, run an online install one time. Then commit the file that it writes, at schema 14 or later:
 
 ```bash
 lpm install
@@ -410,19 +439,19 @@ For a workspace, run `lpm install --recursive` from the root.
 
 #### Saved libc answers
 
-An answer describes a locked artifact, which never changes. LPM CLI saves answers in `~/.lpm/cache/metadata/libc-answers/answers-v1.json`, or in `$LPM_HOME/cache/metadata/libc-answers/answers-v1.json` when `LPM_HOME` is set. Every project of your user shares the file. Later commands use a saved answer without asking again, and offline installs rely on them.
+An answer describes the tarball that a row locks, and that tarball never changes. So LPM CLI saves the answers in `~/.lpm/cache/metadata/libc-answers/answers-v1.json`. If `LPM_HOME` is set, the file is `$LPM_HOME/cache/metadata/libc-answers/answers-v1.json`. All projects of your user share the file. Later commands use a saved answer and do not ask again. Offline installs use only the saved answers.
 
-Each answer names the registry, the package version, and the locked integrity, with the `libc` value the registry gave. An empty value means that the version has no `libc` restriction.
+Each answer records the registry, the package version, the locked integrity, and the `libc` value from the registry. An empty value means that the version has no `libc` restriction.
 
 LPM CLI saves an answer only when all of these are true:
 
 - The row names its registry and its integrity.
 - `.npmrc` sets no certificate options, such as `ca`, `cafile`, `strict-ssl=false`, or a client certificate.
-- The registry that served the answer uses HTTPS, or HTTP on a loopback address. This is the registry the package is routed to, which can differ from the one the row names.
+- The registry that sent the answer uses HTTPS, or HTTP on a loopback address. This is the registry that the package routes to. It can be different from the registry that the row names.
 
 Other answers apply only to the current command.
 
-The file holds about 3 MiB of answers and drops the oldest first. LPM CLI creates its directory as owner-only. It ignores the file unless your user owns it and no other user can access it. On Windows, LPM CLI saves no answers, so each command asks the registry again and offline installs have none. [lpm cache clean metadata](/docs/packages/cache#clear-a-cache) deletes the saved answers.
+The file holds about 3 MiB of answers. When the file is full, LPM CLI removes the oldest answers first. LPM CLI makes the directory of the file owner-only. If a different user owns the file, or other users can access it, LPM CLI ignores the file. On Windows, LPM CLI saves no answers. Each command asks the registry again, and offline installs have no answers. [lpm cache clean metadata](/docs/packages/cache#clear-a-cache) deletes the saved answers.
 
 ## See also
 
