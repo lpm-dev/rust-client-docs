@@ -17,7 +17,7 @@ export type Feature = {
 export const FEATURES: Feature[] = [
   {
     title: "Fast install",
-    body: "Cold VitePress installs land in 2.9s vs npm at 17.4s. Warm installs in 387ms, up-to-date checks in 14ms.",
+    body: "A first T3 app install lands in 1.5s vs npm at 9.1s. Warm installs in 96ms, up-to-date checks in 18ms.",
     cmd: "$ lpm install",
     href: "/docs/packages/install",
   },
