@@ -33,6 +33,9 @@ async function resolveCliVersion() {
 
 const ONE_DAY_SECONDS = 60 * 60 * 24;
 const HTML_CACHE_CONTROL = `public, max-age=0, s-maxage=${ONE_DAY_SECONDS}, stale-while-revalidate=${ONE_DAY_SECONDS}`;
+// Cloudflare adds its Web Analytics beacon, from static.cloudflareinsights.com,
+// to every HTML page of the zone; no code here loads it. It reports to the
+// page's own /cdn-cgi/rum, so connect-src needs no other host.
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "base-uri 'self'",
@@ -42,7 +45,7 @@ const CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
   "img-src 'self' data: blob: https:",
   "object-src 'none'",
-  "script-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
   "style-src 'self' 'unsafe-inline'",
   "worker-src 'self' blob:",
 ].join("; ");
