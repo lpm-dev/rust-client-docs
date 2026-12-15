@@ -239,7 +239,7 @@ After a manual system-library change, use `lpm rebuild --strict-sandbox --force`
 
 ## Sandbox
 
-The default sandbox limits filesystem writes and filters the environment. Strict mode also denies outbound network access. On macOS, that includes the system services that would reach the network for a script, such as background downloads, name lookups, certificate fetches and Kerberos. So a script in strict mode can't check whether a certificate is trusted or query directory services such as LDAP. It can still parse certificates, look up users and groups, and compile with `clang` and `swiftc`.
+The default sandbox limits filesystem writes and filters the environment. Strict mode also denies outbound network access. On macOS, strict mode also refuses the system services that reach the network for a script. Examples are background downloads, name lookups, certificate fetches, and Kerberos. As a result, a script in strict mode cannot check whether a certificate is trusted. It also cannot query directory services such as LDAP. It can still parse certificates, look up users and groups, and compile with `clang` and `swiftc`.
 
 ```bash
 lpm rebuild --strict-sandbox
@@ -256,7 +256,13 @@ Weaker modes require signed authorization. `--no-sandbox` conflicts with strict 
 
 A clean diagnostic run does not prove that a strict sandbox run will succeed.
 
-To see what the diagnostic mode reports on macOS, start `/usr/bin/log stream --style compact --predicate 'senderImagePath CONTAINS "Sandbox"'` in another terminal before the run; each line reads `Sandbox: <process>(<pid>)`. Recent macOS versions don't keep these reports for `log show`. Type the full `/usr/bin/log` path: zsh has a `log` command of its own. macOS lets only administrator accounts read the log, so on a standard account, ask an administrator to run the command; it shows your runs' reports too.
+To see what the diagnostic mode reports on macOS, start this command in another terminal before the run:
+
+```bash
+/usr/bin/log stream --style compact --predicate 'senderImagePath CONTAINS "Sandbox"'
+```
+
+Each report line reads `Sandbox: <process>(<pid>)`. Recent macOS versions do not keep these reports for `log show`. Type the full `/usr/bin/log` path, because zsh has a `log` command of its own. macOS lets only administrator accounts read the log. On a standard account, ask an administrator to run the command. The stream of the administrator also shows the reports from your runs.
 
 ### The project's `.lpm` directory
 
@@ -280,13 +286,53 @@ On macOS, scripts can't read or change the clipboard. It may hold a password you
 
 ### Apps and helper services
 
-On macOS, scripts can't open apps, send them Apple Events or synthetic input, or start XPC services, the helper processes bundled in apps and frameworks. Nor can they ask macOS to run code for them later or elsewhere: they can't add background or login items, ask LaunchServices or PlugInKit to record an app or extension, install packages with `installer`, run your shortcuts, or use Xcode's simulator and device services. macOS would run that code outside the sandbox, with your permissions, so a package could ship an app that escapes it. The diagnostic mode refuses these requests too, but it doesn't confine file writes, so it isn't protection: a script run in it can still leave files that run later, such as a launch agent or a shell startup file.
+On macOS, scripts cannot open apps, or send apps Apple Events or synthetic input. They also cannot start XPC services. An XPC service is a helper process bundled in an app or a framework.
 
-Scripts therefore can't use what frameworks do in their helpers: compiling Metal shaders at runtime, rendering with Core Image (the script's process stops), encoding video with VideoToolbox's hardware encoders, some HEIC and AVIF image decoding through ImageIO, and converting HTML with `textutil` or `NSAttributedString` (it produces nothing). Hardware video decoding falls back to software.
+Scripts also cannot ask macOS to run code for them later or in another process. They cannot do these things:
+
+- Add background items or login items.
+- Ask LaunchServices or PlugInKit to record an app or an extension.
+- Install packages with `installer`.
+- Run your shortcuts.
+- Use the simulator and device services of Xcode.
+
+macOS runs such code outside the sandbox, with your permissions. Without these limits, a package can ship an app that escapes the sandbox. The diagnostic mode also refuses these requests. But the diagnostic mode does not confine file writes, so it does not protect you. A script in the diagnostic mode can still leave files that run later, such as a launch agent or a shell startup file.
+
+For this reason, scripts cannot use the features that frameworks run in their helpers:
+
+- Compiling Metal shaders at runtime.
+- Rendering with Core Image. The process of the script stops.
+- Encoding video with the hardware encoders of VideoToolbox.
+- Some HEIC and AVIF image decoding through ImageIO.
+- Converting HTML with `textutil` or `NSAttributedString`. The conversion produces nothing.
+
+Hardware video decoding falls back to software.
 
 ### Developer tools
 
-On macOS, scripts build with the developer tools `xcode-select` selects, Xcode's or the Command Line Tools', so `cc`, `make`, `python3` and `git` work as they do in your shell, in the diagnostic mode too. With Xcode selected, a script can read Xcode and run the programs in its developer directory. If you approve `passEnv` for `DEVELOPER_DIR`, scripts use the Xcode or Command Line Tools it names. Scripts can't use the services Xcode's tools drive: simulators and paired devices, testing, previews, the Game Mode setting, or downloading and removing components. In the sandbox, a script can't ask macOS to install the Command Line Tools, so on a Mac without developer tools a build that uses Apple's compilers fails. When a script fails and Apple's build tools can't run, LPM says what to do: install the Command Line Tools with `xcode-select --install`, select installed tools with `xcode-select` if the selected Xcode holds none, or correct or unset an approved `DEVELOPER_DIR` that names none. It then says how to retry: `lpm rebuild` for the package after a rebuild, or the same command after an install, or after a publish whose upload hadn't started.
+On macOS, scripts build with the developer tools that `xcode-select` selects. These are the tools of Xcode or of the Command Line Tools. As a result, `cc`, `make`, `python3`, and `git` work as they do in your shell. This is also true in the diagnostic mode. With Xcode selected, a script can read Xcode and run the programs in its developer directory. If you approve `passEnv` for `DEVELOPER_DIR`, scripts use the Xcode or the Command Line Tools that it names.
+
+Scripts cannot use the services that the tools of Xcode drive:
+
+- Simulators and paired devices.
+- Testing.
+- Previews.
+- The Game Mode setting.
+- Downloading and removing components.
+
+In the sandbox, a script cannot ask macOS to install the Command Line Tools. As a result, on a Mac without developer tools, a build that uses the Apple compilers fails.
+
+If a script exits with an error code and the Apple build tools cannot run, LPM CLI says what to do:
+
+- If the Command Line Tools are not installed, install them with `xcode-select --install`.
+- If the selected Xcode holds no build tools, select installed tools with `xcode-select`.
+- If an approved `DEVELOPER_DIR` names no tools, correct it or unset it.
+
+LPM CLI then says how to retry:
+
+- After `lpm rebuild`, run `lpm rebuild` for the package.
+- After an install, run the same command again.
+- After a publish script fails before the upload starts, run the same command again.
 
 ### The Keychain
 
@@ -295,7 +341,15 @@ The system's trusted root certificates stay readable, so scripts can still make 
 
 ### Local services
 
-On macOS, scripts can't connect to the sockets of other programs on your Mac, such as a Docker daemon, your SSH agent, or the apps that keep sockets in your temporary directory. Those programs act with your permissions, outside the sandbox. A script can still use sockets in its own directories, and the system's name lookup and logging. If you approve `passEnv` for a variable that names a socket, such as `SSH_AUTH_SOCK`, the script can reach that socket, unless the path runs through a link inside a folder scripts can change. A socket inside a folder scripts may write, such as `~/.cache`, stays within reach, because a script can move it into its own directory. Strict mode refuses every socket. The diagnostic mode (`--sandbox-log`) lets such a connection through and reports it in the sandbox log, as it does for other accesses outside the sandbox.
+On macOS, scripts cannot connect to the Unix sockets of other programs on your Mac. A Unix socket is a file that a local program accepts connections on. Examples are a Docker daemon, your SSH agent, and the apps that keep sockets in your temporary directory. These programs act with your permissions, outside the sandbox.
+
+A script can still connect to these sockets:
+
+- Sockets in its own directories.
+- The system services for name lookup and logging.
+- A socket that a variable names, if you approve `passEnv` for that variable, such as `SSH_AUTH_SOCK`. This does not apply if the path goes through a link inside a folder that scripts can change.
+
+A socket inside a folder that scripts can write, such as `~/.cache`, stays within reach. The reason is that a script can move the socket into its own directory. Strict mode refuses every socket. Scripts whose build output LPM CLI caches cannot reach approved sockets. The diagnostic mode (`--sandbox-log`) lets a refused socket connection through and reports it, as it does for other accesses outside the sandbox.
 
 ### Project reads and environment variables
 
