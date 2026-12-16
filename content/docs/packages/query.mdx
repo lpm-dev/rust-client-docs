@@ -1,32 +1,39 @@
 ---
 title: lpm query
-description: Find dependencies by name, behavior, state, or relationship, and use selectors as CI checks.
+description: Find dependencies by name, scope, metadata, behavior, or lockfile diff, and run named project checks in CI.
 ---
 
-Find dependency instances that match a selector, or count behavioral tags across your dependency tree.
+Find dependency instances that match a selector, count behavioral tags, or run named dependency checks from `package.json`.
 
 ```bash
 lpm query [OPTIONS] [SELECTOR]
+lpm query --check [NAME] [OPTIONS]
+lpm query --count [--json]
 ```
 
 ## Quickstart
 
 ```bash
 lpm query '#lodash'
-lpm query ':scripts:not(:built)'
+lpm query ':prod:scripts:not(:built)'
 lpm query ':critical' --assert-none
+lpm query --check
 ```
 
-Quote selectors so that your shell does not interpret `#`, `>`, `*`, or parentheses.
+Quote selectors so that your shell does not interpret `#`, `>`, `*`, brackets, or parentheses.
 
 | Mode | Effect |
 | --- | --- |
 | `lpm query '<selector>'` | List matching dependency instances. |
-| `lpm query --count` | Count tags across all dependencies. |
-| `lpm query '<selector>' --assert-none` | Exit with code `1` if any dependency matches. |
+| `lpm query '<selector>' --format count` | Print the count of matching instances. |
 | `lpm query '<selector>' --format mermaid` | Render matches and adjacent dependencies as a Mermaid graph. |
+| `lpm query '<selector>' --explain` | Show shortest paths from the root, matched predicates, file evidence, and undecided reasons. |
+| `lpm query '<selector>' --assert-none` | Exit with code `1` if any dependency matches or cannot be decided. |
+| `lpm query '<selector>' --expect '<expr>'` | Assert that the match count satisfies a comparison such as `0`, `<=3`, or `>0`. |
+| `lpm query --check [NAME]` | Run all named checks in `package.json > lpm > queries`, or run one named check. |
+| `lpm query --count` | Count behavioral and vulnerability tags across all dependencies. |
 
-LPM CLI supports npm, private registries, and the LPM.dev Registry. Query can inspect supported foreign lockfiles and installed packages.
+LPM CLI supports npm, private registries, and LPM.dev Registry. Query can also inspect `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, Bun lockfiles, and bare `node_modules` directories.
 
 ## Examples
 
@@ -34,29 +41,37 @@ LPM CLI supports npm, private registries, and the LPM.dev Registry. Query can in
 # Find an exact version, including build metadata
 lpm query '#example@1.0.0+build.1'
 
-# Find direct dependencies with network capabilities
-lpm query ':root > :network'
+# Match a version range or package scope attribute
+lpm query '[name^="@babel/"]:semver("^7.24.0")'
 
-# Match both tags
-lpm query ':eval:scripts'
+# Find direct or transitive production dependencies with network access
+lpm query ':root > :prod:network'
+lpm query '#express >> :eval'
 
-# Match either tag
-lpm query ':eval,:child-process'
+# Find packages that depend on a vulnerable package
+lpm query ':depends-on(:vulnerable)'
 
-# Inspect full analysis details
-lpm query ':network' --json --query-verbose
+# Answer lockfile-only selectors without touching node_modules or the store
+lpm query ':prod:type(git, tarball)' --from-lockfile --expect 0
 
-# Save a diagram for an LPM CLI-managed project
-lpm query ':eval' --format mermaid > eval-graph.mmd
+# Explain why packages matched or remained undecided
+lpm query ':prod:eval' --explain
+
+# Audit lockfile additions and integrity changes against main
+lpm query ':added,:changed(integrity, provenance)' --against main --from-lockfile
+
+# Run named checks defined in package.json
+lpm query --check
+lpm query --check no-eval --json
 ```
 
-For a reusable check, define an uncached task:
+For a reusable task in `lpm.json`, point a task at `--check` or a direct selector:
 
 ```json title="lpm.json"
 {
   "tasks": {
     "deps:gate": {
-      "command": "lpm query ':critical' --assert-none",
+      "command": "lpm query --check",
       "cache": false
     }
   }
@@ -67,57 +82,155 @@ For a reusable check, define an uncached task:
 lpm run deps:gate
 ```
 
-There is no dedicated query configuration in `lpm.json`. `command` holds the selector and options. `cache: false` runs the check each time.
+There is no dedicated query section in `lpm.json`. Named query policies live in [`package.json > lpm > queries`](/docs/reference/package-json-lpm#queries). `cache: false` runs the check each time. An explicit `lpm.json` task command takes precedence in [lpm run](/docs/dev/run).
 
-For a different one-run policy, invoke the command directly with another selector. An explicit `lpm.json` task command takes precedence in [lpm run](/docs/dev/run).
+## Named project checks
+
+Define reusable dependency assertions in `package.json > lpm > queries`. Each key is a check name. Each value is either a selector string (which expects `0` matches) or a rule object.
+
+```json title="package.json"
+{
+  "name": "my-app",
+  "lpm": {
+    "queries": {
+      "no-prod-eval": ":prod:eval",
+      "bounded-scripts": {
+        "selector": ":scripts:not(:trusted)",
+        "expect": "<=2",
+        "message": "Review new untrusted install scripts before merging."
+      },
+      "no-git-deps": {
+        "selector": ":type(git, tarball)",
+        "fromLockfile": true
+      }
+    }
+  }
+}
+```
+
+Run every check, or run one check by name:
+
+```bash
+lpm query --check
+lpm query --check bounded-scripts
+lpm query --check --against main --from-lockfile --json
+```
+
+`lpm query --check` finds the nearest `package.json` from the current directory, including nested directories. If any check fails or leaves packages undecided in a way that violates `expect`, the command exits with code `1`.
+
+[lpm doctor --all](/docs/infra/doctor) also runs standalone named checks (checks that do not use `:added` or `:changed`) and reports `named_query_checks_pass` or `named_query_checks_failed`. Fast `lpm doctor` skips them.
+
+See [`package.json > lpm > queries`](/docs/reference/package-json-lpm#queries) for the full rule schema.
 
 ## Selectors
+
+### Identity, attributes, and combinators
 
 | Syntax | Meaning |
 | --- | --- |
 | `*` | All dependency instances. |
 | `#name` | All instances of an exact package name. |
 | `#name@version` | An exact name and version. Scoped names are supported. |
+| `[attr]` | Attribute exists and is non-empty (or `true` for `private`). |
+| `[attr="val"]` | Exact match. Operators `^=` (prefix), `$=` (suffix), and `*=` (contains) are supported. |
+| `:semver("<range>")` | Version satisfies a strict semver range, such as `:semver("^4.17.0")`. |
 | `:a:b` | Both selectors match. |
 | `:a,:b` | Either selector matches. |
-| `:not(:a)` | The selector does not match. |
-| `#parent > #child` | The child is a direct dependency of the parent. LPM CLI lockfiles also include resolved peer edges. |
-| `:root > :a` | A direct dependency of the selected project matches `:a`. |
-| `:workspace-root > :a` | A direct dependency of the owning workspace root matches `:a`. |
+| `:is(a, b)` | Grouped OR inside a compound selector, such as `:prod:is(:eval, :shell)`. |
+| `:not(a)` | Negation. Unknown values remain unknown and do not match. |
+| `A > B` | `B` is a direct dependency (or resolved peer in LPM CLI lockfiles) of `A`. |
+| `A >> B` | `B` is a direct or transitive descendant of `A`. |
+| `:has(sel)` | Package has at least one direct dependency that matches `sel`. |
+| `:depends-on(sel)` | Package directly or transitively depends on a package that matches `sel`. |
+| `:root` | Virtual anchor for the selected project's direct dependencies. |
+| `:workspace-root` | Virtual anchor for the owning workspace root's direct dependencies. |
 
-`>` follows dependency edges. It does not select every descendant.
+Supported attribute names are `name`, `version`, `license`, and `private`. `name` and `version` work with `--from-lockfile`. `license` and `private` read installed package manifests.
+
+### Scope selectors
+
+| Selector | Matches |
+| --- | --- |
+| `:prod` | Reachable from production dependencies. |
+| `:dev` | Reachable only from development dependencies. |
+| `:optional` | Reachable only through optional dependency edges. |
+| `:peer` | Declared as a peer dependency in the lockfile graph. |
+| `:direct` | Direct dependency of the selected project. |
+| `:transitive` | Not a direct dependency of the selected project. |
+
+For package managers whose lockfile does not record authoritative production or development flags (such as Yarn or pnpm v9), `:prod`, `:dev`, and `:optional` evaluate to unknown instead of guessing.
+
+### Supply chain, lockfile, and inventory selectors
+
+| Selector | Matches |
+| --- | --- |
+| `:type(kind, ...)` | Source kind: `registry`, `git`, `tarball`, `file` (alias `directory`), `link`, or `workspace`. |
+| `:patched` | Package has a recorded patch in `lpm.lock`. |
+| `:provenance` | `lpm.lock` records verified provenance evidence bound to the package identity and integrity. |
+| `:provenance("<glob>", ...)` | Recorded verified provenance publisher matches one of the glob patterns, such as `"github:org/*"`. |
+| `:signed` | `lpm.lock` records registry signature metadata (`dist.signatures`) with an integrity hash. Use [lpm audit signatures](/docs/packages/audit) for cryptographic verification. |
+| `:integrity` | Package has a recorded integrity hash in the lockfile. |
+| `:age(<op><dur>)` | Time since the recorded publish timestamp satisfies `<`, `<=`, `>`, `>=`, `=`, or `!=` with units `s`, `m`, `h`, `d`, `w`, or `y` (for example `:age(<7d)`). |
+| `:size(<op><bytes>)` | Recorded unpacked byte size satisfies a comparison with units `B`, `KB`, `MB`, `GB`, `KiB`, `MiB`, or `GiB` (for example `:size(>10MB)`). |
+| `:platform` | Package declares OS, CPU, or libc restrictions in the lockfile. |
+| `:platform(val, ...)` | Package declares one of the named platform values, such as `:platform(linux, arm64)`. |
+| `:engine(node, "<ver>")` | Package declares a Node.js engine range satisfied by `<ver>`. |
+| `:trusted` | Package is trusted by `package.json > lpm > trustedDependencies` (matching its current binding). |
+| `:overridden` | Package was selected by an override recorded in `lpm.lock`. |
+| `:multi-version` | Package name appears at more than one version in the lockfile. |
+| `:multi-instance` | Same package name and version appear as multiple distinct instances in `lpm.lock`. |
+| `:multi-source` | Package name appears from more than one source in `lpm.lock`. |
+| `:missing` | Required production package recorded in the lockfile is absent from disk. Includes absent rows automatically. |
+| `:platform-skipped` | Optional package skipped on the current platform during install. Includes skipped rows automatically. |
+
+### Lockfile diff selectors
+
+Use `--against <lockfile|git-ref>` to compare the current lockfile against a baseline lockfile path or git revision (such as `main`, `HEAD~1`, or a release tag).
+
+| Selector | Matches |
+| --- | --- |
+| `:added` | Package is present in the current lockfile and absent from the baseline lockfile. |
+| `:changed` | Package changed in version, integrity, provenance, source, patch, or dependencies compared to the baseline. |
+| `:changed(field, ...)` | Package changed in at least one listed field: `version`, `integrity`, `provenance`, `source`, `patch`, or `dependencies`. |
+
+```bash
+lpm query ':added' --against main --from-lockfile
+lpm query ':changed(integrity, patch)' --against HEAD~1 --expect 0
+lpm query ':changed(provenance)' --against ./old.lpm.lock --explain
+```
 
 ### Behavioral tags
 
-These tags describe static analysis results. A capability such as filesystem or network access does not, by itself, establish malicious behavior.
+These tags describe local static analysis results. A capability such as filesystem or network access does not, by itself, establish malicious behavior.
 
 | Tag | Matches packages that |
 | --- | --- |
 | `:eval` | Use `eval`, `Function()`, or `vm.runInThisContext` |
-| `:network` | Make outbound HTTP / WS connections |
+| `:network` | Make outbound HTTP or WebSocket connections |
 | `:fs` | Use filesystem APIs |
 | `:shell` | Spawn shells (`spawn`, `exec`, `execSync`) |
 | `:child-process` | Use `child_process` (any form) |
 | `:native` | Ship native addons (`.node`, `binding.gyp`) or load one with `process.dlopen` |
 | `:crypto` | Use cryptographic primitives |
-| `:dynamic-require` | Use dynamic `require()` (variable arg) |
+| `:dynamic-require` | Use dynamic `require()` (variable argument) |
 | `:env` | Read `process.env` |
 | `:ws` | Use WebSockets |
-| `:obfuscated` | Show signs of code obfuscation |
+| `:obfuscated` | Show high-confidence signs of code obfuscation |
 | `:possible-obfuscation` | Show possible code obfuscation at moderate confidence |
 | `:high-entropy` | Contain high-entropy string blobs |
 | `:minified` | Ship minified-only source |
-| `:telemetry` | Make telemetry / analytics calls |
+| `:telemetry` | Make telemetry or analytics calls |
 | `:url-strings` | Contain URL string literals |
-| `:trivial` | Tiny — measured by AST node count |
-| `:protestware` | Match a curated list of known protest-license / sabotage packages |
+| `:trivial` | Have very small source size by AST node count |
+| `:protestware` | Match a curated list of known protest-license or sabotage packages |
 | `:credential-exfiltration` | Send credential-file contents, private-key material, or the complete process environment in a network payload |
-| `:encrypted-execution` | Decrypted bytes reach code evaluation or a file passed to a process launcher |
-| `:downloaded-execution` | A downloaded response reaches code evaluation or a file passed to a process launcher |
+| `:encrypted-execution` | Pass decrypted bytes to code evaluation or a launched file |
+| `:downloaded-execution` | Pass a downloaded response to code evaluation or a launched file |
 | `:destructive-filesystem` | Recursively remove the home directory, a filesystem root, or current project contents |
+| `:domain("<glob>", ...)` | Contain URL string literals whose domain matches a glob, such as `:domain("*.evil.com")` |
+| `:test-only(tag, ...)` | Trigger the listed behavioral tags only inside test files, such as `:test-only(eval)` |
 
 The `:fs` tag does not establish access outside the package directory.
-The `:obfuscated` tag requires high-confidence signals.
 
 ### Manifest and state tags
 
@@ -129,44 +242,39 @@ The `:obfuscated` tag requires high-confidence signals.
 | `:copyleft` | Declare a license expression with a recognized copyleft license |
 | `:no-license` | Have no usable license declaration, except private packages |
 | `:custom-license` | Declare their own license terms with `SEE LICENSE IN <file>`, except private packages |
-| `:scripts` | A package declares `preinstall`, `install`, `postinstall`, or `prepare`. |
-| `:built` | A regular `.lpm-built` marker exists in the selected package directory. |
-| `:vulnerable` | Advisory data identifies the installed name and version. An `@lpm.dev` package matches when an advisory identifies an npm package it depends on directly or takes as a peer, at the version that instance installed. |
-| `:deprecated` | Registry metadata marks the installed version as deprecated. |
-| `:lpm` | The name starts with `@lpm.dev/`. |
-| `:npm` | The name does not start with `@lpm.dev/`, including local and private-registry packages. |
+| `:scripts` | Declare `preinstall`, `install`, `postinstall`, or `prepare` (or ship `binding.gyp`) |
+| `:script(phase, ...)` | Declare one of the named lifecycle phases, such as `:script(postinstall)` |
+| `:built` | Have a regular `.lpm-built` marker in the selected package directory |
+| `:vulnerable` | Match OSV advisory data for the installed name and version (for `@lpm.dev/*`, matches when an installed direct or peer npm dependency is vulnerable) |
+| `:deprecated` | Are marked as deprecated by registry metadata for the installed version |
+| `:lpm` | Have a name that starts with `@lpm.dev/` |
+| `:npm` | Have a name that does not start with `@lpm.dev/`, including local and private-registry packages |
 
-Dependency protocol tags describe declarations inside a package. They do not describe where that package itself came from.
-They read `dependencies`, `optionalDependencies`, and the `peerDependencies` an install adds, which are those `peerDependenciesMeta` doesn't mark optional. `devDependencies` don't install for the package's users, so they don't count.
-A peer's any-version range, such as `*`, names a plugin's host, so it doesn't set `:wildcard-dep`.
-`:git-dep` counts a git URL in any form: a git or scp-style URL, a repository URL on a git host, or `github:`, `gitlab:`, `bitbucket:`, `gist:`, `sourcehut:`, or `owner/repo` shorthand.
-A local folder such as `../core` or `packages/core/lib` isn't a git URL.
+Dependency protocol tags describe declarations inside a package. They do not describe where that package itself came from. They read `dependencies`, `optionalDependencies`, and non-optional `peerDependencies`. `devDependencies` do not count.
 
-`:no-license` also includes declarations such as `UNLICENSED`, `none`, and `proprietary` for non-private packages. A `SEE LICENSE IN ...` declaration matches `:custom-license` instead.
+`:no-license` includes `UNLICENSED`, `none`, and `proprietary` for non-private packages. A `SEE LICENSE IN ...` declaration matches `:custom-license` instead. For exact license inventory and policy enforcement, use [lpm licenses](/docs/packages/licenses).
 
-For exact license inventory and policy checks, use [lpm licenses](/docs/packages/licenses).
-
-A build marker does not prove current approval, a successful security review, or a vulnerability fix. Use [lpm trust](/docs/packages/trust) to inspect approval changes.
+A build marker does not prove current approval, a security review, or a vulnerability fix. Use [lpm trust](/docs/packages/trust) to inspect approval changes.
 
 ### Severity selectors
 
-Severity selectors combine these tags with OR:
+Severity selectors combine tags with OR:
 
 | Selector | Tags |
 | --- | --- |
-| `:critical` | `:obfuscated`, `:protestware`, `:credential-exfiltration`, `:destructive-filesystem`. |
-| `:high` | `:eval`, `:child-process`, `:shell`, `:dynamic-require`, `:encrypted-execution`, `:downloaded-execution`, `:scripts`, `:vulnerable`. |
-| `:medium` | `:network`, `:git-dep`, `:http-dep`, `:wildcard-dep`, `:no-license`, `:native`. |
-| `:info` | `:fs`, `:crypto`, `:env`, `:ws`, `:possible-obfuscation`, `:high-entropy`, `:telemetry`, `:trivial`, `:copyleft`, `:custom-license`, `:minified`, `:url-strings`. |
+| `:critical` | `:obfuscated`, `:protestware`, `:credential-exfiltration`, `:destructive-filesystem` |
+| `:high` | `:eval`, `:child-process`, `:shell`, `:dynamic-require`, `:encrypted-execution`, `:downloaded-execution`, `:scripts`, `:vulnerable` |
+| `:medium` | `:network`, `:git-dep`, `:http-dep`, `:wildcard-dep`, `:no-license`, `:native` |
+| `:info` | `:fs`, `:crypto`, `:env`, `:ws`, `:possible-obfuscation`, `:high-entropy`, `:telemetry`, `:trivial`, `:copyleft`, `:custom-license`, `:minified`, `:url-strings` |
 
-`:high` includes any reported vulnerability and any matching lifecycle-script declaration. It is not a vulnerability-severity threshold.
+`:high` includes any reported vulnerability and any lifecycle-script declaration. It is not a vulnerability-severity threshold.
 
 ### Skill selectors
 
 | Selector | Matches |
 | --- | --- |
 | `:skills` | Packages that ship at least one Agent Skill as a `skills/<name>/SKILL.md` directory. |
-| `:skill(name, ...)` | Packages that ship a skill with one of the names, such as `:skill(agent-browser)`. |
+| `:skill(name, ...)` | Packages that ship a skill with one of the listed names, such as `:skill(agent-browser)`. |
 
 ```bash
 lpm query ':skills'
@@ -174,19 +282,32 @@ lpm query ':root > :skills' --json
 lpm query ':skill(agent-browser)'
 ```
 
-Query reads the skill directories of each package's installed copy without following links. If it cannot read a package's `skills` folder, the query fails. JSON rows add `skills`, the names of the package's skill directories, when the selector uses `:skills` or `:skill()`.
+Query reads each installed package's `skills` directory without following symbolic links. If a package's `skills` directory cannot be read, the query fails. JSON rows add `skills` when the selector uses `:skills` or `:skill()`.
 
-The same selectors decide which skills a project links for agents. See [Dependency skills](/docs/packages/dependency-skills#selectors). There, `:malware` reads verdicts from the optional Socket check. `lpm query` fetches no verdicts, so it refuses `:malware`.
+The same selectors decide which skills a project links for agents. See [Dependency skills](/docs/packages/dependency-skills#selectors). `lpm query` does not fetch security verdicts, so it rejects `:malware`.
+
+## Reuse selectors in other commands
+
+Other LPM CLI commands accept `--query <SELECTOR>` to narrow their package set using the same selector language:
+
+| Command | Effect of `--query <SELECTOR>` |
+| --- | --- |
+| [`lpm graph --query`](/docs/packages/graph) | Keep matching dependency subtrees and the paths connecting them to the root. |
+| [`lpm licenses --query`](/docs/packages/licenses) | Restrict license inventory and `--fail-on` / `--deny` checks to matched packages. |
+| [`lpm sbom --query`](/docs/packages/sbom) | Emit only matched components while preserving their full-graph dependency scopes. |
+| [`lpm audit --query`](/docs/packages/audit) | Restrict vulnerability and behavioral auditing to matched packages. |
+| [`lpm rebuild --query`](/docs/packages/rebuild) | Rebuild only matched scripted packages (still subject to script policy and authorization). |
+| [`lpm approve-scripts --query`](/docs/packages/approve-scripts) | Intersect blocked packages with matched packages before listing or approving. |
+
+Every cross-command `--query` fails closed if the selector leaves any package undecided. Run `lpm query --explain '<selector>'` to inspect which metadata is missing.
 
 ## Project and workspace scope
 
 With a lockfile, query selects the applicable project from the current directory, including nested directories. With an LPM CLI workspace lockfile, queries use the selected member's dependency tree.
 
-For other package managers, query uses the whole inventory from the discovered lockfile. It does not select a separate workspace-member tree.
+For other package managers, query uses the whole inventory from the discovered lockfile. Without a lockfile, run query from the directory that contains `node_modules`.
 
-Without a lockfile, run query from the directory that contains `node_modules`.
-
-`:root` and `:workspace-root` are virtual anchors for `>`. They are not dependency result rows.
+`:root` and `:workspace-root` are virtual anchors for `>` and `>>`. They are not dependency result rows.
 
 ```bash
 cd packages/web/src
@@ -194,68 +315,88 @@ lpm query ':root > :scripts'
 lpm query ':workspace-root > :scripts'
 ```
 
-With an LPM CLI workspace lockfile, the second command uses the owning root's exact dependency instances. It can inspect root dependencies outside the member's normal tree.
+With an LPM CLI workspace lockfile, `:workspace-root` inspects the owning root's exact dependency instances, including root dependencies outside the member's normal tree. Outside an LPM CLI workspace, both anchors refer to the selected project.
 
-Outside an LPM CLI workspace, both anchors use the selected project. For another package manager, this project is the discovered lockfile directory. If an LPM CLI workspace lockfile lacks a root projection, the workspace-root anchor has no children.
-
-Direct dependencies include optional and development dependencies. Query has no production-only, recursive, or workspace-filter flag.
-
-## CI checks and incomplete scans
+## CI checks, `--expect`, and unknown data
 
 ```bash
-# Fail when any critical tag matches
+# Fail when any critical tag matches or cannot be decided
 lpm query ':critical' --assert-none
 
-# Save matching rows and retain the failing status
-lpm query ':eval:scripts' --assert-none --json > dependency-findings.json
+# Allow at most 2 untrusted scripted packages
+lpm query ':scripts:not(:trusted)' --expect '<=2'
+
+# Require at least 1 match
+lpm query '#react:semver("^19.0.0")' --expect '>0'
 ```
 
-Without `--assert-none`, a completed query exits with code `0`, even when packages match. With this flag, matches cause code `1`.
+Query uses three-valued logic (`true`, `false`, `unknown`). If required data is absent for a package, the predicate evaluates to `unknown`, `:not()` keeps it `unknown`, and only `true` matches.
 
-Incomplete required analysis, unreadable script state, and registry failures also produce a nonzero status. An empty match list cannot establish a clean result after those failures. An invalid selector exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error before the query reads the project.
+Assertions fail closed on undecided packages:
 
-Behavioral queries require readable package sources, valid package manifests, and complete analysis. Pure identity queries in compact JSON do not require script, build, or advisory state.
+- `--assert-none` is equivalent to `--expect 0`.
+- `0`, `=N`, `==N`, and `!=N` require `0` undecided packages.
+- `<=N` and `<N` count undecided packages toward the upper bound.
+- `>=N` and `>N` count only confirmed matches.
 
-Queries cover the installed tree. A package that the install left out isn't part of it, and its missing source doesn't make a query incomplete. In an LPM CLI project, that is a package `lpm install` skips on this platform. With `package-lock.json`, it is an optional or dev package missing from the path the lockfile records for it, when npm's record of what it installed (`node_modules/.package-lock.json`) leaves it out.
+Without `--assert-none` or `--expect`, a completed query exits with code `0`, even when packages match. With a failing assertion, the command exits with code `1`.
 
-If sources are missing, restore the installed tree with [lpm install](/docs/packages/install), then rerun the query. Unsupported source syntax or exceeded scan limits require separate review.
+Incomplete required analysis, unreadable script state, and registry failures also produce a nonzero exit code. An invalid selector exits with code `2` and a [`usage`](/docs/reference/exit-codes#usage-errors) error before reading the project.
 
-For broader reports and severity policies, use [lpm audit](/docs/packages/audit).
+By default, queries cover the installed tree and skip packages omitted by the installer (such as platform-skipped optional dependencies). Use `:missing` or `:platform-skipped` to inspect absent rows explicitly, or use `--from-lockfile` to evaluate lockfile-decidable selectors without touching `node_modules` or the store.
+
+### `--from-lockfile`
+
+`--from-lockfile` reads only the project lockfile and manifest. It does not acquire the store lock, read installed package files, or make network requests.
+
+Selectors that require installed source analysis (`:eval`, `:network`, `:domain()`, `:test-only()`), installed manifests (`[license=...]`, `[private]`, `:scripts`, `:script()`, `:built`, `:skills`, `:skill()`, `:missing`, `:platform-skipped`), or network lookups (`:vulnerable`, `:deprecated`) are rejected with `--from-lockfile`.
 
 ### Network requests
 
-Behavioral tags, scripts, and build markers use local files. These requests also need remote data:
+Behavioral tags, scripts, build markers, and lockfile metadata use local files. These requests also contact remote services:
 
 | Request | Remote data |
 | --- | --- |
-| `:vulnerable`, `:high`, or expressions that contain them | OSV advisories for installed names that don't start with `@lpm.dev/`. `@lpm.dev` packages need no further request. |
-| `--count` | The same advisory lookups. |
-| `--json --query-verbose` | Advisory data for the detailed result. |
+| `:vulnerable`, `:high`, or expressions that contain them | OSV advisories for installed names outside `@lpm.dev/`. |
+| `--count` | The same OSV advisory lookups. |
+| `--json --query-verbose` | OSV advisory data for matched rows. |
 | `:deprecated` | Version metadata from the current registry route, including `.npmrc` routes and credentials. |
 
-OSV requests include package names and versions from private registries and local sources when their names do not start with `@lpm.dev/`.
-
-Negating a selector still requires its data. For example, `:not(:vulnerable)` needs advisory lookups.
+Negating a selector still requires its data. For example, `:not(:vulnerable)` still queries OSV.
 
 ## Output
 
-### JSON and counts
+### JSON envelopes
 
 ```bash
 lpm query '#lodash' --json
 lpm query ':network' --json --query-verbose
+lpm query ':prod:eval' --explain --json
+lpm query ':scripts' --format count --json
+lpm query --check --json
 lpm query --count --json
 ```
 
-Selector JSON is one array, including when `--assert-none` fails. Each row contains `name`, `version`, and an optional `path`. A selector that uses `:skills` or `:skill()` adds `skills`.
+Selector `--json` output is one JSON object:
 
-Exact LPM CLI-managed instances also include `instanceId`. Same-name versions and separate instances remain separate rows.
+| Field | Contents |
+| --- | --- |
+| `success` | `true` unless `--expect` or `--assert-none` failed. |
+| `selector` | Selector expression as provided. |
+| `count` | Number of matched dependency instances. |
+| `undecided` | Number of dependency instances that cannot be decided. |
+| `packages` | Array of matched rows (omitted with `--format count`). Each row includes `name`, `version`, and optional `path`, `instance_id`, and `skills`. |
+| `undecided_packages` | Present with `--explain` when any package is undecided. Lists package identity and unknown reasons. |
+| `expect` | Present when `--expect` or `--assert-none` was set. |
+| `error_code` | Set to `"expectation_failed"` when an assertion fails. |
 
-Detailed JSON adds `analysis`, `hasScripts`, `isBuilt`, and `isVulnerable`. A live `file:` or `link:` dependency can use its source directory as `path`.
+With `--query-verbose` (or global `--verbose`), each matched row adds `analysis`, `has_scripts`, `is_built`, and `is_vulnerable`.
 
-Count JSON is an object with tag counts and `total`. An empty inventory still returns this object with zero counts.
+With `--explain`, each matched row adds `explanation` with `path_from_root`, `matched_predicates`, and behavioral file evidence.
 
-`--count` cannot accompany a selector, `--assert-none`, `--format`, or `--query-verbose`.
+With `--check --json`, output contains `success`, `passed`, `failed`, `checks` (array of `{ name, selector, expect, passed, count, undecided, message? }`), and `error_code: "check_failed"` when any check fails.
+
+With `--count --json`, output is an object with tag counts and `total`.
 
 ### Mermaid
 
@@ -264,30 +405,34 @@ lpm query ':eval' --format mermaid > eval-graph.mmd
 lpm query ':eval' --format mermaid --assert-none
 ```
 
-Mermaid output requires an LPM CLI-managed lockfile. It includes matching instances and their adjacent dependency or peer nodes.
-
-Matched nodes receive a highlight. Exact instance labels include a short instance ID. `--assert-none` also applies to this output.
-
-`--json` and `--format mermaid` cannot be combined. For a full graph, use [lpm graph](/docs/packages/graph).
+Mermaid output requires an LPM CLI lockfile. It renders matching instances and their adjacent dependency or peer nodes, highlights matched nodes, and includes short instance IDs. `--json` and `--format mermaid` cannot be combined. For a complete graph, use [lpm graph](/docs/packages/graph).
 
 ## Flags
 
 | Argument or flag | Effect |
 | --- | --- |
-| `[SELECTOR]` | Selector expression. Required unless `--count` is present. |
+| `[SELECTOR]` | Selector expression. Required unless `--count` or `--check` is present. |
+| `--check [NAME]` | Run all named checks in `package.json > lpm > queries`, or run one named check. |
 | `--count` | Count tags across all dependencies. |
 | `--query-verbose` | Include full analysis and state in JSON results. Global `--verbose` also enables this detail. |
-| `--assert-none` | Exit with code `1` when any package matches. |
-| `--format <list\|mermaid>` | Select the output format. Default: `list`. |
-| `--json` | Emit result rows or tag counts as JSON. |
+| `--assert-none` | Exit with code `1` if any package matches or is undecided (equivalent to `--expect 0`). Conflicts with `--expect`. |
+| `--expect <EXPR>` | Assert that the match count satisfies `N`, `==N`, `!=N`, `<N`, `<=N`, `>N`, or `>=N`. Alias: `--expect-results`. |
+| `--format <list\|count\|mermaid>` | Select the output format. Default: `list`. |
+| `--from-lockfile` | Evaluate lockfile-decidable selectors without touching `node_modules`, the store, or the network. |
+| `--explain` | Show shortest root paths, matched predicates, behavioral file evidence, and undecided reasons. |
+| `--against <REF_OR_PATH>` | Compare the current lockfile against a baseline lockfile path or git ref for `:added` and `:changed`. |
+| `--json` | Emit structured JSON output. |
 
 See [global flags](/docs/commands#global-flags) for shared options.
 
 ## See also
 
-- [lpm audit](/docs/packages/audit) — vulnerability and behavior reports.
-- [lpm graph](/docs/packages/graph) — complete dependency diagrams.
-- [lpm licenses](/docs/packages/licenses) — license inventory and policy checks.
-- [lpm rebuild](/docs/packages/rebuild) — execute approved dependency scripts.
-- [Security audit](/docs/packages/security-audit) — behavioral analysis and its limits.
-- [Dependency skills](/docs/packages/dependency-skills) — use selectors to link the skills that dependencies ship.
+- [`package.json > lpm > queries`](/docs/reference/package-json-lpm#queries) — configure named project checks
+- [lpm audit](/docs/packages/audit) — vulnerability and behavior reports, with `--query` filtering
+- [lpm graph](/docs/packages/graph) — complete dependency diagrams, with `--query` filtering
+- [lpm licenses](/docs/packages/licenses) — license inventory and policy checks, with `--query` filtering
+- [lpm sbom](/docs/packages/sbom) — CycloneDX and SPDX export, with `--query` filtering
+- [lpm rebuild](/docs/packages/rebuild) — execute approved dependency scripts, with `--query` filtering
+- [lpm approve-scripts](/docs/packages/approve-scripts) — review blocked dependency scripts, with `--query` filtering
+- [lpm doctor](/docs/infra/doctor) — run standalone named query checks during `lpm doctor --all`
+- [Dependency skills](/docs/packages/dependency-skills) — use selectors to link the skills that dependencies ship
