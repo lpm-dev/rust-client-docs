@@ -146,6 +146,23 @@ Frozen installs reject package arguments, `--force`, a missing lockfile, and cha
 This configuration includes dependency sections, overrides, catalogs, patches, peer rules, and `autoInstallPeers`.
 Frozen installs make these checks even when nothing changed since the last install. A CI job that restores `node_modules` from a cache passes or fails them the same way a fresh clone does.
 
+In CI, LPM CLI refuses `lpm install <pkg>` and [`lpm uninstall`](/docs/packages/uninstall#remove-a-dependency-in-ci) when the lockfile is frozen.
+
+- Outside a workspace, the project's own `lpm.lock` freezes the project, even if LPM CLI cannot read the file.
+- In the nearest workspace, an `lpm.lock` at the root or in any declared member freezes the whole workspace.
+- A lockfile in an undeclared folder does not freeze the workspace.
+
+The same rule applies to `-w`, `--filter`, `--filter-prod`, and Swift packages from LPM.dev Registry.
+If the root has no lockfile, LPM CLI checks the members. If that fails, the command stops and reports the workspace error.
+
+If `lpm install <pkg>` created a missing `package.json`, it removes that file when it refuses the install.
+
+```text
+frozen installs do not accept package specs. Run `lpm install` locally to update package.json and lpm.lock, or pass --no-frozen-lockfile for a mutable install.
+```
+
+A frozen install checks `lpm.lock` before the `pnpm:devPreinstall` script of the project runs. If the lockfile is missing, or it does not hold the manifest as it is, the install fails before the script runs. A frozen install also refuses `--force` before the script runs. If the script then changes `package.json`, the install checks the lockfile again.
+
 In a workspace, a frozen install also fails when `lpm.lock` has no importer for a project that the install includes. An importer is the record of one project's dependencies in `lpm.lock`. For example, the project can be a new member, or a member that the installed project links. The install fails before it runs a lifecycle hook. This is also true for an install inside one member, such as `lpm install --frozen-lockfile` or `lpm ci` there. That install also checks the members that the project links, before any of them install:
 
 ```text
@@ -325,6 +342,10 @@ A linked member resolves its own dependencies from its own `node_modules`. Each 
 - The dependency installs that other commands start, such as [`lpm add`](/docs/packages/add) after it delivers a source package.
 
 These earlier installs print no summary. With `--json`, the report describes only the project that you installed. A member that the project declares is not a package of the project, so the counts in the report leave it out.
+
+A folder inside a member can have its own `package.json` that the workspace does not declare, such as the publish directory of the member. That folder installs on its own. Its install first installs the workspace projects that its own `package.json` links. It does not install the projects that only the member links. If the install of the folder is frozen, it checks the lockfile of the folder before those projects install and before the `pnpm:devPreinstall` script of the folder runs. If the install of the workspace is frozen, it also checks the workspace lockfile for those projects before that script runs, and it refuses `--force` there.
+
+In that folder, and in the folders below it, `lpm install <pkg>` and [`lpm uninstall <pkg>`](/docs/packages/uninstall) stop with a message unless you pass `-w`, `--filter` or `--filter-prod`. Those flags select the workspace root or workspace members, not the folder. To add packages to the folder itself, declare it in the workspace. In CI, when the workspace install is frozen, `lpm install <pkg>` stops with the CI refusal above instead.
 
 A replay is an install from `lpm.lock` without a new resolution. A recursive install orders its projects by their links:
 
