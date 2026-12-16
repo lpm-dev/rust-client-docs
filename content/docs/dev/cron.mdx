@@ -1,0 +1,166 @@
+---
+title: lpm cron
+description: "Schedule recurring project scripts, tasks, files, and commands with the operating system scheduler."
+---
+
+Schedule recurring jobs on your machine with `lpm cron`.
+LPM CLI stores job definitions in your LPM home and registers one per-user dispatcher with the operating system scheduler.
+
+```bash
+lpm cron [SUBCOMMAND]
+```
+
+Running `lpm cron` with no subcommand lists all scheduled jobs on the machine.
+
+## Quickstart
+
+```bash
+lpm cron add nightly-audit "0 2 * * *" --lpm "audit"
+lpm cron add report "30 9 * * MON-FRI" --tz America/New_York --script report
+lpm cron list
+lpm cron run report --follow
+lpm cron logs report
+```
+
+## Subcommands
+
+| Subcommand | Aliases | What it does |
+| --- | --- | --- |
+| `lpm cron add` | | Register a new scheduled job. Starts a guided prompt when you omit name and schedule in a terminal. |
+| `lpm cron list` | `ls` | List all jobs on the machine, with the current project shown first. |
+| `lpm cron show <NAME>` | | Show job configuration, the next 5 fire times, and recent runs. |
+| `lpm cron update <NAME>` | | Update schedule, timezone, working directory, environment, or run policies. |
+| `lpm cron pause <NAME>` | | Pause a job without removing its configuration or run history. |
+| `lpm cron resume <NAME>` | | Resume a paused job. Missed slots from the paused period do not replay. |
+| `lpm cron remove <NAME>...` | `rm`, `delete` | Remove one or more jobs and clean up their run history and logs. |
+| `lpm cron run <NAME>` | | Run a job immediately through the unattended runner. |
+| `lpm cron logs <NAME>` | | Print captured output from the latest run or a specific run. |
+| `lpm cron next <TARGET>` | | Preview upcoming fire times for a cron expression or a job name. |
+| `lpm cron repair` | | Reinstall or refresh the operating system dispatcher entry. |
+
+Every subcommand supports `--json` for structured output.
+
+## Choose a target
+
+Each job runs one typed target. LPM CLI does not write shell strings into operating system scheduler files.
+
+```bash
+lpm cron add clean-db "@daily" --script db:clean
+lpm cron add build-cache "0 */6 * * *" --task build
+lpm cron add digest "0 8 * * MON" --file scripts/digest.ts
+lpm cron add store-gc "@weekly" --global --lpm "cache prune"
+lpm cron add ping "*/15 * * * *" -- /usr/bin/curl -fsS https://example.com/health
+```
+
+| Flag | Runs | Notes |
+| --- | --- | --- |
+| `--script <NAME>` | A `package.json` script | Runs directly in the project directory. Extra arguments after `--` pass through. |
+| `--task <NAME>` | An `lpm.json` task | Uncached by default. Pass `--cached` to reuse task cache entries. |
+| `--file <PATH>` | A JavaScript or TypeScript file | Uses the project's installed managed runtime. |
+| `--lpm "<ARGS>"` | A built-in LPM CLI command | Uses the active LPM CLI binary. |
+| `-- <PROGRAM> [ARGS...]` | A direct executable | Runs without a shell and without `node_modules/.bin` ahead of system `PATH`. |
+
+## Schedule expressions and timezones
+
+LPM CLI accepts standard 5-field cron expressions (`minute hour day-of-month month day-of-week`) and standard aliases.
+
+| Alias | Equivalent expression | Meaning |
+| --- | --- | --- |
+| `@hourly` | `0 * * * *` | Start of every hour |
+| `@daily`, `@midnight` | `0 0 * * *` | Midnight every day |
+| `@weekly` | `0 0 * * 0` | Midnight every Sunday |
+| `@monthly` | `0 0 1 * *` | Midnight on the first day of the month |
+| `@yearly`, `@annually` | `0 0 1 1 *` | Midnight on January 1 |
+
+You can preview any schedule before registering it:
+
+```bash
+lpm cron next "30 9 * * MON-FRI" --tz Europe/London -n 5
+lpm cron next report
+```
+
+Jobs use the machine's local timezone by default. Pass `--tz <IANA_TIMEZONE>` to pin a job to a specific timezone such as `UTC` or `America/New_York`.
+
+During daylight saving time transitions:
+- A spring-forward time that does not exist fires once at the first valid time after the gap.
+- A fall-back time that occurs twice fires once at the first occurrence.
+
+## Project scope and global jobs
+
+By default, `lpm cron add` binds a job to the nearest project directory containing `package.json` or `lpm.json`.
+Pass `--cwd <DIR>` to target a specific directory, or pass `--global` for machine-wide jobs that do not belong to a project.
+Use `--filter <SPEC>` to scope a workspace task or script job.
+
+`lpm cron list` shows all jobs on the machine by default and groups the current project first.
+Filter the output with `--project` or `--global`.
+When two projects use the same job name, disambiguate commands with `--project <DIR>`, `--global`, or the job ID shown by `lpm cron list`.
+
+LPM CLI records each project directory's filesystem identity at registration time.
+If the directory is deleted or replaced by a different folder, scheduled runs skip the job instead of running in an unexpected directory.
+Update the path with `lpm cron update <NAME> --cwd <NEW_DIR>` or remove the job.
+
+## Run policies
+
+Control how unattended runs behave with flags on `lpm cron add` and `lpm cron update`:
+
+| Flag | Default | Options | What it controls |
+| --- | --- | --- | --- |
+| `--timeout <DURATION>` | `1h` | `1s` to `7d` | Stops the job and its child process tree after the limit expires. |
+| `--overlap <POLICY>` | `skip` | `skip`, `replace` | Skips a new fire while a previous run is active, or stops the previous run first. |
+| `--catch-up <POLICY>` | `once` | `once`, `none` | Runs at most the latest missed slot within 24 hours after sleep, or skips missed slots. |
+| `--jitter <DURATION>` | `0s` | `0s` to `24h` | Adds a random delay up to the limit before scheduled runs start. |
+| `--log-policy <POLICY>` | `redacted` | `redacted`, `metadata-only`, `full` | Controls whether run output is redacted, omitted, or stored in full. |
+| `--paused` | off | flag | Registers the job without enabling it yet. |
+| `--dry-run` | off | flag | Validates inputs and previews fire times without writing state. |
+
+Removing multiple jobs in one command requires `--yes` in non-interactive mode:
+
+```bash
+lpm cron remove job-a job-b --yes
+```
+
+## Environments, secrets, and logs
+
+Scheduled runs start from a minimal base environment instead of copying your shell session.
+They include the project's installed pinned Node.js or Bun runtime, standard system tool directories, and the `LPM_CRON_*` metadata variables (`LPM_CRON`, `LPM_CRON_NAME`, `LPM_CRON_ID`, `LPM_CRON_SCHEDULE`, `LPM_CRON_SCHEDULED_TIME`, `LPM_CRON_RUN_ID`, and `LPM_CRON_TRIGGER`).
+
+Pass `--env <PROFILE>` to load a project `.env` profile or [LPM Vault](/docs/dev/lpm-vault) secrets at run time.
+Scheduled runs do not load personal overrides and never store secret values in scheduler configuration files.
+
+When `--env` includes secrets from LPM Vault:
+- LPM CLI asks for interactive confirmation in a terminal before saving the job.
+- Piped input and `--json` mode cannot bypass this confirmation.
+- LPM CLI stores the approved Vault key names on the job. If new Vault keys appear later, scheduled runs skip the job until you confirm again with `lpm cron update <NAME> --env <PROFILE>`.
+
+By default, LPM CLI writes run logs to owner-only files under your LPM home with active secret redaction enabled.
+Each run log is capped at 10 MiB (keeping both the start and the end of long output), and LPM CLI keeps up to 20 log files or 50 MiB per job.
+Pass `--log-policy metadata-only` to record only run status, exit code, and duration without saving output.
+
+Inspect logs and live output:
+
+```bash
+lpm cron logs report
+lpm cron logs report --lines 200
+lpm cron logs report --follow
+lpm cron run report --follow
+```
+
+LPM CLI refuses `lpm cron` write commands when called from inside a running package script (`LPM_SCRIPT_CHILD` is set).
+
+## Operating system schedulers
+
+LPM CLI registers one per-user dispatcher per LPM home and removes it automatically when no enabled jobs remain.
+
+| Platform | Scheduler | Notes |
+| --- | --- | --- |
+| macOS | `launchd` LaunchAgent | Projects inside `~/Documents`, `~/Desktop`, or `~/Downloads` can require macOS folder access consent. |
+| Linux | `systemd --user` timer | Falls back to user `crontab` when a systemd user session is unavailable. Run `loginctl enable-linger $USER` if you want systemd timers to keep running after logout. |
+| Windows | Task Scheduler | Registers a per-user task without administrator rights and runs jobs without flashing console windows. |
+
+If you move or upgrade LPM CLI, `lpm self-update` refreshes the dispatcher automatically.
+You can also check scheduler health and repair it at any time:
+
+```bash
+lpm doctor --all
+lpm cron repair
+```
