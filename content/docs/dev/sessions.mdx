@@ -1,9 +1,9 @@
 ---
 title: lpm sessions
-description: "See which lpm dev servers run on this computer, open the right preview, and check what each one exposes."
+description: "See which dev and script servers run on this computer, open the right preview, and see what each one exposes."
 ---
 
-`lpm sessions` shows the [`lpm dev`](/docs/dev/dev) servers that run on this computer. Use it when you work on several checkouts of the same app and must know which browser tab belongs to which checkout.
+`lpm sessions` shows the [`lpm dev`](/docs/dev/dev) servers and long-lived [`lpm run`](/docs/dev/run) script servers that run on this computer. Use it when you work on several checkouts of the same app and must know which browser tab belongs to which checkout.
 
 ```bash
 lpm sessions [list | open <id> | quit] [--json]
@@ -53,23 +53,48 @@ lpm sessions open 9f8e
 
 The first line counts the running sessions. When some sessions are not listening or not verified, it counts those too, for example `1 running, 1 not listening`. The Sessions menu shows the same counts.
 
-A session is one running `lpm dev`. Each session shows these parts:
+A session is one running `lpm dev` server, or one long-lived server started with `lpm run` or a script shortcut such as `lpm start`. Each session shows these parts:
 
-- The title: the `name` from `package.json` and the branch of the checkout. If two sessions have the same title, or the branch is unknown, the folder name is added. If two checkout folders have the same name, enough parent folders are added to tell them apart, such as `main/app` and `fix/app`. If that is not enough, the short session ID is added too.
+- The title: the `name` from `package.json` and the branch of the checkout. For a script server, the script name is added, such as `storefront · main · start`. If two sessions still have the same title, or the branch is unknown, the folder name is added. If two checkout folders have the same name, enough parent folders are added to tell them apart, such as `main/app` and `fix/app`. If that is not enough, the short session ID is added too.
 - The state: `Ready`, `Not listening` or `Unverified`.
 - The preview URL: the local address to open in the browser, with its scheme, port and base path. When LPM CLI serves HTTPS or the local network for the session, this is the address of that frontend. If the session is ready but this address does not listen, the list adds `(not listening)` after it, and you cannot open or copy it.
 - Badges for network access and the task cache. See [Badges](#badges).
 - The checkout folder and a short session ID.
 
-A new session ID is made each time `lpm dev` starts. Two servers in the same folder get different IDs. The session ID stays the same while one `lpm dev` runs, also after a service restarts on another port.
+A new session ID is made each time `lpm dev` or a server script starts. Two servers in the same folder get different IDs. The session ID stays the same while the command runs, also after a server restarts on another port.
 
 | State | Meaning |
 | --- | --- |
-| `Ready` | The dev server is ready, and it owns its listening port now. |
-| `Not listening` | `lpm dev` still runs, but its server stopped or closed its port. |
-| `Unverified` | LPM CLI cannot confirm that the server listens. For example, it did not get the list of listening ports in time, it cannot read the ports of a server that runs as another user or with extra permissions, or the port did not answer. |
+| `Ready` | The server is ready, and it owns its listening port now. |
+| `Not listening` | The parent `lpm` command still runs, but its server stopped or closed its port. |
+| `Unverified` | LPM CLI cannot make sure that the server listens. For example, it did not get the list of listening ports in time, it cannot read the ports of a server that runs as another user or with extra permissions, or the port did not answer. |
 
-LPM CLI reads only the session records under your LPM home. It does not start project code, install packages, read secrets or contact a network service to make the list. If an `lpm dev` stops without cleaning up, its record is removed the next time `lpm sessions list` or the Sessions menu reads the sessions. LPM CLI never removes the record of a running session. A record that another computer or container wrote into a shared LPM home is removed only after it was not refreshed for 10 minutes. A running `lpm dev` refreshes its record every 15 seconds. A record that an older LPM CLI wrote on another operating system, such as a Linux container that shares the LPM home of a Mac, is removed here only after one day, because an older LPM CLI does not refresh its record. A running `lpm dev` keeps its record in the LPM home that it started with, also when `LPM_HOME` is a link that you point to another folder later. If LPM CLI cannot read some records, the list says so, and it does not say that no session runs.
+LPM CLI reads only the session records under your LPM home. It does not start project code, install packages, read secrets or contact a network service to make the list. If a running command stops without cleaning up, its record is removed the next time `lpm sessions list` or the Sessions menu reads the sessions. LPM CLI never removes the record of a running session. A record that another computer or container wrote into a shared LPM home is removed only after it was not refreshed for 10 minutes. A running session refreshes its record every 15 seconds. A record that an older LPM CLI wrote on another operating system, such as a Linux container that shares the LPM home of a Mac, is removed here only after one day, because an older LPM CLI does not refresh its record. A running session keeps its record in the LPM home that it started with, also when `LPM_HOME` is a link that you point to another folder later. If LPM CLI cannot read some records, the list says so, and it does not say that no session runs.
+
+## Script servers from `lpm run`
+
+Long-lived servers started with [`lpm run`](/docs/dev/run) or a script shortcut appear in `lpm sessions` without extra flags. Examples include `lpm start`, `lpm preview`, and `lpm storybook`. LPM CLI reads only the listening ports that belong to processes of the script. It keeps standard input and output unchanged and never opens a TCP connection to the server.
+
+A script appears as a session when all of these conditions are true:
+
+- The script runs for more than 500 milliseconds. Short tasks such as `lpm build` or `lpm lint` finish before observation starts.
+- The processes of the script own one local web port. Known debugger, database, broker, and HMR side ports are ignored.
+- The script is not a test or hidden script. LPM CLI skips `test`, `e2e`, `playwright`, `cypress`, names prefixed or suffixed with those words via `:`, `-`, or `_`, and names that start with `.`.
+- No CI variable (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, or `CIRCLECI`) is set to a true value. `LPM_NO_SESSION` is also not set to a true value.
+
+If one script opens two or more web ports at the same time, LPM CLI skips it. For example, a single `concurrently` script that starts both an API and a web server does not appear. If you run separate scripts with `lpm run api web --parallel`, each script publishes its own session. If a script closes its port or opens a second web port later, LPM CLI removes its session record.
+
+When one command wraps another, LPM CLI keeps one session. If a script runs `lpm dev`, only the `lpm dev` session appears. If a script calls another `lpm run` script, only one session appears.
+
+For script servers, LPM CLI picks the preview host from the bound addresses of the server. A server that listens on both IPv4 and IPv6 loopback, or on the IPv6 wildcard address `::`, gets `localhost`. An IPv4-only server gets `127.0.0.1`, and a server bound only to `::1` gets `::1`.
+
+[`lpm tunnel`](/docs/infra/tunnel) without a port never selects a script session automatically. Pass the port explicitly when you share a script server with a tunnel.
+
+To disable session publishing for one script run, set `LPM_NO_SESSION=1`:
+
+```bash
+LPM_NO_SESSION=1 lpm start
+```
 
 ## The Sessions menu on macOS
 
@@ -88,7 +113,7 @@ The command returns your prompt. The menu runs on its own and shows the same ses
 1. Open the preview in the browser.
 2. Copy the preview URL.
 3. Show the checkout folder in Finder.
-4. Click the session, outside its buttons, or the arrow next to the branch to see the folder, service, environment, uptime, readiness and exposure details. Click it again to hide them.
+4. Click the session, outside its buttons, or the arrow next to the branch to see the folder, service, script, environment, uptime, readiness and exposure details. Click it again to hide them.
 
 The menu refreshes when you open it, when you click Refresh (⌘R), after the Mac wakes and when a session starts or stops. Closing the menu, or quitting it with Quit Sessions (⌘Q), does not stop a dev server.
 
@@ -183,6 +208,7 @@ lpm sessions list --json
         "path": "/Users/you/code/shop"
       },
       "service": null,
+      "script": null,
       "state": "ready",
       "readiness": "listener",
       "started_at_ms": 1797309574609,
@@ -210,19 +236,20 @@ lpm sessions list --json
 }
 ```
 
-An empty list is a success with `"count": 0`. The `generation` number goes up each time the session publishes a new address, for example after a service restarts. If `discovery.status` is `partial`, LPM CLI did not read some records, or the list of listening ports was not complete. The list can then be missing sessions.
+An empty list is a success with `"count": 0`. The `script` field contains the script name for sessions started with `lpm run` or a script shortcut, and `null` for `lpm dev`. The `generation` number goes up each time the session publishes a new address, for example after a server restarts. If `discovery.status` is `partial`, LPM CLI did not read some records, or the list of listening ports was not complete. The list can then be missing sessions.
 
 `lpm sessions open <id> --json` prints the opened `url` and the session `id`. `lpm sessions quit --json` prints `"was_open"`.
 
 ## Privacy
 
-The session records stay in your LPM home and only your user can read them. They contain the checkout folder, the service name, the local addresses, the tunnel domain and the name of the environment. They do not contain environment values, tokens, command lines, logs or request contents. The access token of a protected tunnel is never saved.
+The session records stay in your LPM home and only your user can read them. They contain the checkout folder, the service or script name, the local addresses, the tunnel domain and the name of the environment. They do not contain environment values, tokens, command lines, logs or request contents. The access token of a protected tunnel is never saved.
 
 ## Troubleshooting
 
 | Problem | Fix |
 | --- | --- |
 | A running `lpm dev` is not in the list. | The server must open a port before it shows. A server that never listens, such as `tsc --watch`, does not show. |
+| A running `lpm run` server is not in the list. | Make sure that the script is not a test or hidden script. Also make sure that `CI` and `LPM_NO_SESSION` are unset, and that the script owns one local web port. |
 | A session shows `Not listening`. | The server stopped or closed its port while `lpm dev` still runs. Look at the `lpm dev` terminal. |
 | The preview shows `Preview unavailable`. | The session comes from an LPM CLI version without session details, or its frontend did not start. Restart `lpm dev`. |
 | `lpm sessions` prints a list on a Mac. | The output is not a terminal, or the command runs over SSH or in CI. Run it in Terminal on the Mac. |
@@ -245,7 +272,9 @@ A project script named `sessions` does not run with `lpm sessions`, because the 
 ## See also
 
 - [`lpm dev`](/docs/dev/dev)
+- [`lpm run`](/docs/dev/run)
 - [`lpm ports`](/docs/infra/ports)
 - [`lpm tunnel`](/docs/infra/tunnel)
 - [Remote cache](/docs/infra/remote-cache)
+- [Environment variables](/docs/reference/env-vars#sessions)
 - [Exit codes](/docs/reference/exit-codes)
