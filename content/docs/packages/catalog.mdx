@@ -1,14 +1,15 @@
 ---
 title: lpm catalog
-description: "Inspect catalog declarations, find unused entries, and read resolved versions from the lockfile."
+description: "Inspect catalog declarations, migrate repeated workspace dependencies into catalogs, and read resolved lockfile snapshots."
 ---
 
-Use `lpm catalog` to inspect shared dependency versions before cleanup or to read the versions that an install selected.
+Use `lpm catalog` to inspect shared dependency versions, hoist repeated workspace dependencies into catalogs, or read the versions that an install selected.
 
 ```bash
 lpm catalog <COMMAND>
 lpm catalog list [--unused]
 lpm catalog show --resolved
+lpm catalog migrate [OPTIONS]
 ```
 
 ## Quickstart
@@ -22,6 +23,12 @@ lpm catalog list --unused
 
 # Read the saved catalog resolutions
 lpm catalog show --resolved
+
+# Preview hoisting repeated workspace dependencies into the default catalog
+lpm catalog migrate --dry-run
+
+# Apply the migration and update lpm.lock when resolution-neutral
+lpm catalog migrate
 ```
 
 | Command | Source | Result |
@@ -29,8 +36,9 @@ lpm catalog show --resolved
 | `list` | Current root and member manifests | Declared ranges and whether a manifest references each entry. |
 | `list --unused` | Current root and member manifests | Declared entries without references. |
 | `show --resolved` | `lpm.lock` | Saved ranges, selected versions, and catalog references. |
+| `migrate` | Workspace root and member manifests | Moves repeated registry ranges into root `package.json > catalogs` and rewrites member declarations to `catalog:` references. |
 
-These commands do not install packages, contact registries, or change the project.
+The `list` and `show` commands do not install packages, contact registries, or change the project.
 From a workspace member, they inspect the workspace root and its members.
 Outside a workspace, they inspect the nearest directory with a `package.json`, and print the directory they chose when it is not the current one.
 
@@ -172,6 +180,32 @@ lpm catalog show --resolved
 [lpm install](/docs/packages/install) can also reconcile conflicting workspace snapshots.
 `lpm catalog show` requires `--resolved`. Both inspection commands support non-interactive use without `--yes`.
 
+## Migrate repeated workspace dependencies
+
+Use `lpm catalog migrate` to move repeated registry dependencies across a workspace into root `package.json > catalogs` and rewrite matching manifest entries to `catalog:` or `catalog:<name>`.
+
+```bash
+# Preview eligible packages and any version conflicts
+lpm catalog migrate --dry-run
+
+# Fail in CI when repeated dependencies still need migration
+lpm catalog migrate --check --json
+
+# Hoist dependencies shared by at least 3 workspaces into a named catalog
+lpm catalog migrate --min-workspaces 3 --catalog frontend
+
+# Unify comparable conflicting ranges on the highest compatible range
+lpm catalog migrate --allow-conflict-latest
+```
+
+The command preserves existing JSON indentation, line endings, key order, and formatting in every edited `package.json`. It skips workspace packages (including the named root package), local paths, Git sources, tarball URLs, `workspace:` protocols, aliases, and existing catalog references.
+
+By default, dependencies with differing version ranges across workspaces are reported as conflicts and skipped. Pass `--allow-conflict-latest` to unify plain caret (`^M.m.p`), tilde (`~M.m.p`), or exact (`M.m.p`) non-prerelease ranges onto the highest range when doing so does not narrow another workspace's upper bound. `peerDependencies` are excluded by default; with `--include-peer`, peer ranges are included only when they already match without narrowing.
+
+When every migrated dependency keeps its exact pre-migration range (`resolution_neutral: true`) and `lpm.lock` matches the current workspace manifests, `lpm catalog migrate` updates `lpm.lock` in place so [`lpm install --frozen-lockfile`](/docs/packages/install) continues to pass immediately. If `lpm.lock` is stale, contains divergent locked versions across importers, records workspace root peer-provider fingerprints, or the migration unified conflicting ranges, `lpm.lock` stays untouched and the command reports `lockfile_skipped_reason` so you can run `lpm install` to reconcile.
+
+If catalogs are defined in `pnpm-workspace.yaml`, LPM CLI refuses to overwrite the YAML file to preserve comments. Pass `--to package.json` to write migrated catalog entries to the root `package.json` instead.
+
 ## Remove unused declarations
 
 By default, installs preserve unused catalog entries. Inspect them before you enable automatic cleanup:
@@ -199,7 +233,15 @@ Set it to `false` to disable cleanup. There is no catalog command flag for a one
 | --- | --- | --- |
 | `list` | `--unused` | Show only entries without current manifest references. |
 | `show` | `--resolved` | Read saved resolutions. Required for `show`. |
-| Both | `--json` | Write a JSON result for automation. |
+| `migrate` | `--dry-run` | Preview migration changes without modifying files. |
+| `migrate` | `--check` | Check whether dependencies are eligible for migration and exit nonzero when changes are needed. |
+| `migrate` | `--min-workspaces <N>` | Minimum distinct workspaces declaring a dependency before hoisting it. Default: `2`. |
+| `migrate` | `--catalog <NAME>` | Target catalog name. Default: `default` (referenced as `catalog:`). |
+| `migrate` | `--allow-conflict-latest` | Unify comparable non-prerelease semver conflicts onto the highest non-narrowing range. Conflicts with `--skip-conflicts`. |
+| `migrate` | `--skip-conflicts` | Skip dependencies with differing specifiers across workspaces (default). Conflicts with `--allow-conflict-latest`. |
+| `migrate` | `--include-peer` | Include `peerDependencies` when scanning for shared dependencies without narrowing peer ranges. |
+| `migrate` | `--to <TARGET>` | Explicitly write catalog entries to `package.json` when `pnpm-workspace.yaml` already defines catalogs. |
+| All | `--json` | Write a JSON result for automation. |
 
 See [Global flags](/docs/commands#global-flags) for shared options.
 
