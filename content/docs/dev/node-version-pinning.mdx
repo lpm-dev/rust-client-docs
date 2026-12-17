@@ -34,8 +34,8 @@ Node.js and Bun are the supported managed runtimes.
 
 | Runtime | Selection order |
 | --- | --- |
-| Node.js | `lpm.json > runtime.node`, then `.nvmrc`, then `.node-version`. |
-| Bun | `lpm.json > runtime.bun`. |
+| Node.js | `lpm.json > runtime.node`, then `package.json > devEngines.runtime`, then `.nvmrc`, then `.node-version`, then inherited workspace root. |
+| Bun | `lpm.json > runtime.bun`, then `package.json > devEngines.runtime`, then inherited workspace root. |
 
 The first available selector wins. Without a selector, the command uses the first matching executable on its constructed `PATH`.
 Configuration read errors stop detection.
@@ -65,12 +65,42 @@ An explicit `lpm use node@<selector>` can refresh release discovery instead.
 ```bash
 LPM_NO_AUTO_INSTALL=1 lpm run start
 LPM_NO_AUTO_INSTALL=true lpm dev
+lpm config set runtime-auto-download false
 ```
 
-These values disable automatic downloads for both runtimes. They do not disable installed runtime selection.
-If selection or installation fails, automatic preparation warns and leaves the inherited runtime path available.
+These settings disable automatic downloads for both runtimes. They do not disable installed runtime selection.
+For `devEngines.runtime`, `onFail: "download"` fails closed when automatic downloads are disabled or when `--offline` is set.
+For `lpm.json`, `.nvmrc`, and `.node-version` pins, if selection or installation fails, automatic preparation warns and leaves the inherited runtime path available.
 A pin alone does not guarantee that a command stops when its requested runtime is unavailable.
 Node engine constraints still apply to the executable that the command resolves.
+
+## `devEngines.runtime`
+
+Declare `devEngines.runtime` in `package.json` to select or validate Node.js and Bun with explicit failure policy:
+
+```json title="package.json"
+{
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": ">=22.0.0",
+      "onFail": "error"
+    }
+  }
+}
+```
+
+`devEngines.runtime` accepts a single object or an array of objects. Arrays use alternative (`OR`) matching, so any satisfied entry passes.
+
+| `onFail` value | Behavior |
+| --- | --- |
+| `"error"` | Default. Checks managed installations and system `PATH`, then fails if no runtime matches. |
+| `"warn"` | Checks managed installations and system `PATH`, then warns and continues. |
+| `"ignore"` | Skips enforcement for this entry. |
+| `"download"` | Selects or downloads a matching managed runtime. Fails closed if downloading is disabled or fails. |
+
+LPM CLI records the resolved runtime version and platform archive SHA-256 checksums in `lpm.lock` under `[runtimes]`.
+Later runs check installed runtimes and downloads against those locked checksums and fail closed if the checksum or archive metadata is missing or modified.
 
 [lpm bundle](/docs/dev/bundle), [lpm pack](/docs/dev/pack), and [lpm check](/docs/dev/check) reuse installed runtimes.
 They do not automatically download Node. Prepare the required version with [lpm use](/docs/dev/use) first.

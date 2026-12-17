@@ -69,6 +69,7 @@ All fields are optional. Defaults below apply when no higher-priority configurat
 | [`engineStrict`](#enginestrict) | Boolean | `true`. |
 | [`overrides`](#overrides) | Selector-to-range object | Empty. |
 | [`patchedDependencies`](#patcheddependencies) | Package-to-patch object | Empty. |
+| [`allowUnusedPatches`](#allowunusedpatches) | Boolean | `false`. |
 | [`peerDependencyRules`](#peerdependencyrules) | Peer-rule object | Empty. |
 | [`scripts`](#the-lpmscripts-block) | Lifecycle and sandbox configuration | See field table. |
 | [`skills`](#skills) | Dependency skills policy | No dependency skills link, except reviewed LPM.dev package skills. |
@@ -398,15 +399,25 @@ See [resolver overrides](/docs/packages/resolver#overrides-and-aliases).
 }
 ```
 
-Each key uses an exact package version. `path` is relative to the manifest that declares it.
-[`lpm patch`](/docs/packages/patch) and [`lpm patch-commit`](/docs/packages/patch) create these entries.
+Each key can use an exact package version (`lodash@4.17.21`), a semver range (`lodash@^4.17.0`), or an unversioned package name (`lodash`, `@scope/pkg`). `path` is relative to the manifest that declares it.
+Exact keys take priority over semver ranges, and semver ranges take priority over unversioned keys. Two overlapping ranges that match the same installed version fail installation.
+[`lpm patch`](/docs/packages/patch), `lpm patch --range`, and [`lpm patch-commit`](/docs/packages/patch) create these entries.
 
 Patches apply after dependency linking and before lifecycle scripts.
-Installs check the patch checksum from `lpm.lock` and the selected package's source integrity. A mismatch stops installation.
+Installs check the patch checksum from `lpm.lock` and the selected package's source integrity (recorded in `originalIntegrity` for exact keys, and per-version in `lpm.lock` for range and unversioned keys). A mismatch stops installation.
 These checks do not detect an upstream republish until an install selects the changed source.
 
-Deliberately omitted dependencies retain their patch registrations. A registration absent from the dependency graph produces an error.
+Deliberately omitted dependencies retain their patch registrations. By default, a registration absent from the dependency graph produces an error.
 Patches cannot change dependency resolution or repair a peer conflict that prevents installation.
+
+### `allowUnusedPatches`
+
+```json
+{ "lpm": { "allowUnusedPatches": true } }
+```
+
+When `true`, patch registrations that match no installed package emit a warning instead of failing installation and appear in `unused_patches` in `--json` output.
+LPM CLI still checks unused patch paths and file checksums so tampered or unsafe patch paths fail closed.
 
 ### `peerDependencyRules`
 
@@ -600,7 +611,37 @@ A missing required runtime produces an error with a selection hint.
 
 LPM CLI also checks the root `engines.lpm` value against its own version.
 Other manager keys, including `npm`, `pnpm`, `yarn`, and `bun`, produce warnings and are not enforced.
-Use `lpm.json > runtime.bun` to select a managed Bun runtime.
+Use `lpm.json > runtime.bun` or `devEngines.runtime` to select a managed Bun runtime.
+
+### `packageManager`
+
+```json
+{ "packageManager": "lpm@0.90.0" }
+```
+
+Declares the expected package manager in Corepack `<name>@<version>[+<hash>]` format.
+LPM CLI checks `packageManager` on project-scoped package-manager and script commands. Account, network, cache, store, and recovery commands (`lpm config`, `lpm doctor`, `lpm migrate`, `lpm self-update`, `lpm login`, `lpm env`, `lpm tunnel`) are never blocked.
+
+When `packageManager` names another tool (such as `pnpm@9.15.0`) or a different LPM CLI version, LPM CLI warns by default (`pm-on-fail = "warn"`) and never executes foreign package managers.
+Set `pm-on-fail` to `"error"` or `"ignore"` in `LPM_PM_ON_FAIL`, `./lpm.toml`, workspace `lpm.toml`, or `~/.lpm/config.toml` to change this behavior.
+
+### `devEngines`
+
+```json
+{
+  "devEngines": {
+    "runtime": { "name": "node", "version": ">=22.0.0", "onFail": "error" },
+    "packageManager": [
+      { "name": "lpm", "version": ">=0.90.0" },
+      { "name": "pnpm", "version": "^9.0.0" }
+    ]
+  }
+}
+```
+
+`devEngines.runtime` selects or checks managed and system `node` and `bun` runtimes. See [Managed runtimes](/docs/dev/node-version-pinning#devenginesruntime).
+`devEngines.packageManager` checks that the running LPM CLI satisfies at least one entry in the object or array (`onFail` defaults to `"error"`, and repository `"download"` degrades safely to a warning).
+When declared, `devEngines.packageManager` takes precedence over `packageManager`. An explicit `pm-on-fail` value (`ignore`, `warn`, or `error`) overrides mismatch handling across both fields, while an explicit manifest `onFail: "ignore"` remains silent.
 
 ### `overrides` / `resolutions`
 
