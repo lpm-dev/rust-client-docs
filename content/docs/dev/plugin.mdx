@@ -1,9 +1,9 @@
 ---
 title: lpm plugin
-description: "List, update, and remove the managed tools used by lint, fmt, and bundle."
+description: "List, update, and remove the managed tools used by lint, fmt, bundle, and check."
 ---
 
-Manage the shared tool installations that power [`lpm lint`](/docs/dev/lint), [`lpm fmt`](/docs/dev/fmt), and [`lpm bundle`](/docs/dev/bundle).
+Manage the shared tool installations that power [`lpm lint`](/docs/dev/lint), [`lpm fmt`](/docs/dev/fmt), [`lpm bundle`](/docs/dev/bundle), and [`lpm check --engine tsgo`](/docs/dev/check).
 
 ```bash
 lpm plugin <ACTION> [NAME]
@@ -15,6 +15,7 @@ lpm plugin <ACTION> [NAME]
 lpm plugin list
 lpm plugin outdated
 lpm plugin update oxlint
+lpm plugin update tsgo
 ```
 
 | Action | Aliases | Purpose |
@@ -31,14 +32,15 @@ lpm plugin update oxlint
 | Name | Command | Distribution |
 | --- | --- | --- |
 | `oxlint` | [`lpm lint`](/docs/dev/lint) | A native executable from GitHub Releases. |
-| `biome` | [`lpm fmt`](/docs/dev/fmt) | A native executable from GitHub Releases. |
+| `oxfmt` | [`lpm fmt`](/docs/dev/fmt) | A native executable from GitHub Releases. |
 | `rolldown` | [`lpm bundle`](/docs/dev/bundle) | Verified npm packages, including the platform binding. |
+| `tsgo` | [`lpm check --engine tsgo`](/docs/dev/check) | Verified native TypeScript 7 compiler package from npm. |
 
 The first tool invocation downloads its selected version. Multiple versions can coexist in the shared cache.
 
 `tsdown` belongs to your project. Use [`lpm upgrade`](/docs/packages/upgrade) to update it for [`lpm pack`](/docs/dev/pack).
 
-[`lpm check`](/docs/dev/check) uses project TypeScript or managed tsgo. Neither compiler appears in this command's managed-tool list.
+Project `tsc` belongs to your `typescript` dependency and does not appear in this list.
 
 ## Project pins
 
@@ -47,9 +49,10 @@ Use `lpm.json` to select exact tool versions:
 ```json title="lpm.json"
 {
   "tools": {
-    "oxlint": "1.90.0",
-    "biome": "2.6.4",
-    "rolldown": "1.2.16"
+    "oxlint": "1.98.0",
+    "oxfmt": "0.83.0",
+    "rolldown": "1.5.1",
+    "tsgo": "7.1.2"
   }
 }
 ```
@@ -58,12 +61,13 @@ The tool commands read these pins. `lpm plugin update` updates the shared defaul
 
 Workspace members inherit root pins unless they define their own. Normal tool runs do not check upstream for newer versions.
 
-Oxlint and Biome can download a pinned release after checksum verification. Rolldown accepts its bundled version or a version previously approved on this platform.
+Oxlint and Oxfmt can download a pinned release after checksum verification. Rolldown and tsgo accept their bundled version or a version previously approved on this platform.
 
-To use another approved Rolldown version, copy its exact version from the update output:
+To use another approved Rolldown or tsgo version, copy its exact version from the update output:
 
 ```bash
 lpm plugin update rolldown
+lpm plugin update tsgo
 lpm plugin list --json
 ```
 
@@ -83,7 +87,8 @@ lpm plugin update
 An unnamed update skips tools with no complete installation. To install a specific tool before its first use, name it:
 
 ```bash
-lpm plugin update biome
+lpm plugin update oxfmt
+lpm plugin update tsgo
 ```
 
 The new version becomes the shared default only after installation and verification succeed. Existing project pins still take precedence.
@@ -93,12 +98,16 @@ Updates run one tool at a time. If one update fails, earlier successful updates 
 ### Remove cached versions
 
 ```bash
-lpm plugin remove oxlint@1.57.0
+lpm plugin remove oxlint@1.90.0
+lpm plugin remove oxfmt
+lpm plugin remove rolldown@1.5.1
+lpm plugin remove tsgo@7.1.2
 lpm plugin remove biome
-lpm plugin remove rolldown@1.0.2
 ```
 
 Removal covers every cached platform for the selected version or tool. Removing an absent version succeeds without changes.
+
+`lpm plugin remove biome` remains supported so you can delete cached Biome binaries left from earlier releases.
 
 Removal leaves project pins and the approved default unchanged. The next tool invocation can download that version again.
 
@@ -106,8 +115,9 @@ Removal leaves project pins and the approved default unchanged. The next tool in
 
 ```bash
 lpm plugin update oxlint --json
-lpm plugin update biome --json
+lpm plugin update oxfmt --json
 lpm plugin update rolldown --json
+lpm plugin update tsgo --json
 lpm plugin list --json
 ```
 
@@ -118,11 +128,11 @@ For pinned projects, run the relevant tool once with the project configuration b
 ### Recover from a damaged installation
 
 ```bash
-lpm plugin remove biome
+lpm plugin remove oxfmt
 lpm fmt --check
 ```
 
-Oxlint and Biome also support a fresh download without first removing the previous installation:
+Oxlint and Oxfmt also support a fresh download without first removing the previous installation:
 
 ```bash
 LPM_FORCE_TOOL_INSTALL=1 lpm lint
@@ -133,15 +143,15 @@ A failed replacement keeps the previous installation. Invalid cached files never
 
 ## Verification and failures
 
-Oxlint and Biome use a bundled SHA-256 checksum, an upstream checksum sidecar, or the exact GitHub release asset digest. A checksum mismatch stops installation.
+Oxlint and Oxfmt use a bundled SHA-256 checksum, an upstream checksum sidecar, or the exact GitHub release asset digest. A checksum mismatch stops installation.
 
-Rolldown verifies npm integrity for every downloaded package. Cached tools require matching verification metadata before reuse.
+Rolldown and tsgo verify SHA-512 npm SRI integrity for every downloaded package. Cached tools require matching verification metadata before reuse.
 
-If upstream discovery fails, Oxlint and Biome updates can reuse the locally selected version. Read the warning before treating that result as an upstream update.
+If upstream discovery fails, Oxlint and Oxfmt updates can reuse the locally selected version. Read the warning before treating that result as an upstream update.
 
 If GitHub rate limits a request, provide `GITHUB_TOKEN` or `GH_TOKEN`. These tokens apply to the GitHub API.
 
-If a Rolldown pin is unavailable, remove the pin or select a version that this platform already approved.
+If a Rolldown or tsgo pin is unavailable, remove the pin or select a version that this platform already approved.
 
 ## JSON and exit codes
 
@@ -149,7 +159,7 @@ If a Rolldown pin is unavailable, remove the pin or select a version that this p
 lpm plugin list --json
 lpm plugin outdated --json
 lpm plugin update oxlint --json
-lpm plugin remove oxlint@1.57.0 --json
+lpm plugin remove oxlint@1.90.0 --json
 ```
 
 Listings include `success`, `plugins`, and `count`. Each row includes installed versions, the selected default, update status, and any discovery error.
@@ -176,6 +186,7 @@ See [global flags](/docs/commands#global-flags) for shared options.
 
 - [Built-in tools](/docs/dev/builtin-tools) — version selection, caches, and verification.
 - [`lpm lint`](/docs/dev/lint) — run Oxlint.
-- [`lpm fmt`](/docs/dev/fmt) — run Biome.
+- [`lpm fmt`](/docs/dev/fmt) — run Oxfmt.
 - [`lpm bundle`](/docs/dev/bundle) — run Rolldown.
+- [`lpm check`](/docs/dev/check) — run TypeScript or managed tsgo.
 - [`lpm upgrade`](/docs/packages/upgrade) — update project dependencies.

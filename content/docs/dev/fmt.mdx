@@ -1,9 +1,9 @@
 ---
 title: lpm fmt
-description: Format source files with managed Biome, or check formatting in CI without changing files.
+description: Format source files with managed Oxfmt, or check formatting in CI without changing files.
 ---
 
-`lpm fmt` runs [Biome](https://biomejs.dev/formatter/) in the current directory or selected workspace members.
+`lpm fmt` runs [Oxfmt](https://oxc.rs/docs/guide/usage/formatter.html) in the current directory or selected workspace members.
 
 ```bash
 lpm fmt [OPTIONS] [ARGS]...
@@ -17,44 +17,47 @@ lpm fmt src/
 lpm fmt --check
 ```
 
-The default mode writes formatting changes. `--check` reports formatting errors without changing source files. Watch mode reports errors after each change.
+The default mode writes formatting changes. `--check` reports formatting errors without changing source files.
 
-LPM CLI downloads and checks the managed Biome binary on first use. Later runs reuse that installation.
+LPM CLI downloads and verifies the managed Oxfmt executable on first use. Later runs reuse that installation.
 
 To run a `package.json` script named `fmt`, use [`lpm run fmt`](/docs/dev/run).
 
 ## Configuration
 
-Put formatting rules in `biome.json` or `biome.jsonc`. Biome discovers configuration from the working directory.
+Put formatting rules in `.oxfmtrc.json` or `.oxfmtrc.jsonc`. Oxfmt discovers configuration from the working directory and parent directories.
 
-```json title="biome.json"
+```json title=".oxfmtrc.json"
 {
-  "formatter": {
-    "indentStyle": "space",
-    "indentWidth": 2
-  }
+  "semi": true,
+  "singleQuote": true,
+  "tabWidth": 2
 }
 ```
+
+The managed standalone binary supports JSON and JSONC configuration files. JavaScript and TypeScript configuration files require a project-local Oxfmt installation.
 
 Pin the managed binary in `lpm.json`:
 
 ```json title="lpm.json"
 {
   "tools": {
-    "biome": "2.6.4"
+    "oxfmt": "0.83.0"
   }
 }
 ```
 
 Runs from a subdirectory still use the project pin. A member inherits the workspace root pin unless its own `lpm.json` overrides it.
 
-Without a pin, LPM CLI selects its bundled version or a newer version previously installed by [`lpm plugin update biome`](/docs/dev/plugin). Normal formatting runs do not check for newer releases.
+Without a pin, LPM CLI selects its bundled version or a newer version previously installed by [`lpm plugin update oxfmt`](/docs/dev/plugin). Normal formatting runs do not check for newer releases.
 
-Plugin updates do not change project pins. Edit or remove `tools.biome` to change that selection. There is no command-line version override.
+Plugin updates do not change project pins. Edit or remove `tools.oxfmt` to change that selection. There is no command-line version override.
 
 Invalid `lpm.json` stops a single-package run. Invalid root `lpm.json` stops a workspace run. Invalid member `lpm.json` fails that member while others continue.
 
 The command does not use `tasks.fmt` or `env.fmt` from `lpm.json`.
+
+If your repository still has `biome.json` or `biome.jsonc` without `.oxfmtrc.json`, LPM CLI warns you to migrate. If `lpm.json` still pins `tools.biome`, rename the key to `tools.oxfmt`. To remove old cached Biome binaries, run [`lpm plugin remove biome`](/docs/dev/plugin).
 
 ## Examples
 
@@ -62,11 +65,11 @@ The command does not use `tasks.fmt` or `env.fmt` from `lpm.json`.
 
 ```bash
 lpm fmt src/ tests/
-lpm fmt -- --indent-style=space src/
-lpm fmt -- --config-path ./config/biome.json src/
+lpm fmt -- --config ./config/.oxfmtrc.json src/
+lpm fmt -- --list-different src/
 ```
 
-Without paths, Biome uses the current directory. Put LPM CLI flags before the forwarded arguments. Use `--` to pass Biome options unchanged.
+Without paths, Oxfmt formats the current directory. Put LPM CLI flags before the forwarded arguments. Use `--` to pass Oxfmt options unchanged.
 
 ### Check formatting in CI
 
@@ -78,20 +81,9 @@ lpm fmt --check --all --json
 
 These commands need no prompt. A missing managed binary still requires a network download.
 
-`--check` rejects forwarded `--write` and `--fix` options before running Biome.
+`--check` rejects forwarded `--write` options before running Oxfmt. Forwarded `--check` and `--list-different` options also run in check mode and reject `--write`.
 
-### Watch formatting errors
-
-```bash
-lpm fmt -- --watch
-lpm fmt --filter web -- --watch
-```
-
-Watch mode checks formatting without writing changes. It requires exactly one selected member in workspace mode.
-
-Watch mode rejects `--json`, `--write`, and `--fix`. Biome's `--watch` flag does not accept a value such as `false`.
-
-### Inspect Biome options
+### Inspect Oxfmt options
 
 ```bash
 lpm fmt -- --help
@@ -107,13 +99,15 @@ lpm fmt --check --filter-prod '...shared'
 lpm fmt --check --affected --base origin/main
 ```
 
-Selected dependencies run before their dependents. Independent members can run concurrently, up to the host CPU count. Each process uses its member directory.
+Selected dependencies run before their dependents. Independent members can run concurrently, up to the host CPU count. When multiple members run together, LPM CLI divides Oxfmt's `--threads` budget across active members unless you pass `--threads`.
+
+If the workspace root has `.prettierignore` and you pass no explicit paths or ignore flags, LPM CLI applies both the root `.prettierignore` and each member's `.prettierignore`.
 
 LPM CLI prepares requested tool versions before starting member processes. Members with the same requested pin share a prepared binary.
 
 `--all` conflicts with `--filter`, `--filter-prod`, and `--affected`. Filters and `--affected` combine their selections.
 
-An empty selection succeeds without running Biome. Add `--fail-if-no-match` when a selected member must exist. Watch mode always rejects an empty selection.
+An empty selection succeeds without running Oxfmt. Add `--fail-if-no-match` when a selected member must exist.
 
 See [workspace filters](/docs/packages/workspaces#filter-grammar) for dependency closures, exclusions, path patterns, and Git references.
 
@@ -132,19 +126,19 @@ See the [`lpm lint` JSON example](/docs/dev/lint#json-and-exit-codes) for the en
 
 LPM CLI retains at most 10 MiB per output stream, with a truncation marker for longer diagnostics.
 
-Single-package runs preserve Biome's exit code. Workspace runs exit `1` if any member fails. On Unix, interruption stops active tool descendants and exits `130` for SIGINT or `143` for SIGTERM.
+Single-package runs preserve Oxfmt's exit code. Workspace runs exit `1` if any member fails. On Unix, interruption stops active tool descendants and exits `130` for SIGINT or `143` for SIGTERM.
 
 ## Cache and recovery
 
-Managed binaries normally live under `~/.lpm/plugins/biome/<version>/<platform>/`. `LPM_HOME` changes the base directory.
+Managed binaries normally live under `~/.lpm/plugins/oxfmt/<version>/<platform>/`. `LPM_HOME` changes the base directory.
 
-If a cached binary fails its integrity check, LPM CLI downloads and checks it again. To force a fresh installation:
+If a cached binary fails its integrity check, LPM CLI downloads and verifies it again. To force a fresh installation:
 
 ```bash
 LPM_FORCE_TOOL_INSTALL=1 lpm fmt --check
 ```
 
-If configuration parsing fails, correct the reported configuration file before retrying. If files are unexpectedly excluded, inspect Biome's ignore and include rules.
+If configuration parsing fails, correct the reported configuration file before retrying. If files are unexpectedly excluded, inspect `.prettierignore`, `.gitignore`, and `ignorePatterns` in `.oxfmtrc.json`.
 
 ## Flags
 
@@ -159,7 +153,7 @@ If configuration parsing fails, correct the reported configuration file before r
 | `--changed-files-ignore-pattern <PATTERN>` | Ignore matching changed paths. Repeatable. |
 | `--test-pattern <PATTERN>` | Treat matching changes as tests when calculating dependent selection. Repeatable. |
 | `--fail-if-no-match` | Fail when the workspace selection is empty. |
-| `[ARGS]...` | Arguments forwarded to `biome format`. Use `--` to separate them from LPM CLI flags. |
+| `[ARGS]...` | Arguments forwarded to `oxfmt`. Use `--` to separate them from LPM CLI flags. |
 
 See [global flags](/docs/commands#global-flags) for `--json` and other shared options.
 
