@@ -77,12 +77,23 @@
       ]
     },
     "tools": {
-      "description": "Pinned managed tool versions.\ne.g., `{\"oxlint\": \"1.57.0\", \"biome\": \"2.4.8\", \"rolldown\": \"1.0.2\"}`",
+      "description": "Pinned managed tool versions.\ne.g., `{\"oxlint\": \"1.98.0\", \"oxfmt\": \"0.83.0\", \"rolldown\": \"1.5.1\", \"tsgo\": \"7.1.2\"}`",
       "type": "object",
       "additionalProperties": {
         "type": "string"
       },
       "default": {}
+    },
+    "check": {
+      "description": "Type-check configuration for `lpm check`.\ne.g., `{\"engine\": \"tsgo\"}`",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CheckConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "services": {
       "description": "Dev services for multi-process orchestration.\ne.g., `{\"web\": {\"command\": \"next dev\", \"port\": 3000}}`",
@@ -148,6 +159,16 @@
         }
       ],
       "default": null
+    },
+    "brokerSuggestions": {
+      "description": "Optional advisory broker conversion hints (`key -> { presetId, reason? }`).\nStrictly preset-ID-only: Vault loads hosts, placements, and trust roots\nexclusively from its built-in catalog.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/BrokerSuggestion"
+      }
+    },
+    "brokerRequests": {
+      "description": "Versioned per-environment declarative Through LPM binding proposals\n(`{ version: 1, environments: { <env>: { <KEY>: ... } } }`).\nParsed leniently at load time so unknown versions or per-key errors\nproduce targeted diagnostics without breaking active approved bindings."
     },
     "environments": {
       "description": "Named environment definitions with inheritance.\ne.g., `{\"environments\": {\"staging\": {\"extends\": \"base\", \"file\": \".env.staging\"}}}`",
@@ -395,6 +416,17 @@
           },
           "default": null
         },
+        "vaultEnv": {
+          "description": "Vault variable names this task receives. Omit to pass every Vault value.\nWhen set, undeclared Vault keys are stripped from the child environment,\nthe cache fingerprint, and `lpm-vault-values`. An empty list strips all\nVault values.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
         "cachePortable": {
           "description": "Share cache entries with checkouts of the project at other paths, and across the\ndirectories a command runs from. Defaults to `true`. Set `false` for a task whose outputs\nembed the absolute project path.",
           "type": "boolean",
@@ -412,8 +444,12 @@
           "type": "boolean",
           "default": false
         },
+        "provider": {
+          "description": "The service that holds the cache: `lpm` (the default) for the LPM\nregistry or the server at `url`, `vercel` for Vercel Remote Cache, or\n`github` for the GitHub Actions cache of the repository a workflow runs in.",
+          "$ref": "#/$defs/RemoteCacheProvider"
+        },
         "team": {
-          "description": "Organization slug/team namespace. Omit for the authenticated personal namespace.",
+          "description": "Organization slug/team namespace. Omit for the authenticated personal namespace.\nWith the `vercel` provider, the Vercel team's slug or ID (`team_…`); omit it\nfor a token scoped to one team. Not used with the `github` provider.",
           "type": [
             "string",
             "null"
@@ -421,11 +457,22 @@
           "default": null
         },
         "url": {
-          "description": "Remote cache service URL. Defaults to the configured LPM registry plus `/v8`.",
+          "description": "Remote cache service URL. Defaults to the configured LPM registry plus `/v8`.\nNot used with the `vercel` or `github` provider.",
           "type": [
             "string",
             "null"
           ],
+          "default": null
+        },
+        "maxArtifactMib": {
+          "description": "The largest artifact, in MiB, that the `github` provider uploads or\nrestores. Defaults to 100.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 1,
+          "maximum": 500,
           "default": null
         },
         "signature": {
@@ -444,6 +491,26 @@
         }
       },
       "additionalProperties": false
+    },
+    "RemoteCacheProvider": {
+      "description": "The service that holds a project's remote task cache.",
+      "oneOf": [
+        {
+          "description": "The LPM registry's cache, or the cache server at `remoteCache.url`.",
+          "type": "string",
+          "const": "lpm"
+        },
+        {
+          "description": "Vercel Remote Cache, the cache Turborepo uses, without Turborepo.",
+          "type": "string",
+          "const": "vercel"
+        },
+        {
+          "description": "The GitHub Actions cache, the storage behind `actions/cache`, for the\nrepository a workflow runs in.",
+          "type": "string",
+          "const": "github"
+        }
+      ]
     },
     "RemoteCacheEnvConfig": {
       "description": "Env safety controls for hosted task cache uploads.",
@@ -472,6 +539,32 @@
         }
       },
       "additionalProperties": false
+    },
+    "CheckConfig": {
+      "description": "Configuration for `lpm check`.",
+      "type": "object",
+      "properties": {
+        "engine": {
+          "description": "Default type-check engine (`\"tsc\"` or `\"tsgo\"`). Overridden by `--engine`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckEngineConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "CheckEngineConfig": {
+      "description": "Type-check engine selectable in `lpm.json > check.engine`.",
+      "type": "string",
+      "enum": [
+        "tsc",
+        "tsgo"
+      ]
     },
     "ServiceConfig": {
       "description": "Configuration for a dev service in `lpm.json`.",
@@ -1297,6 +1390,34 @@
         "allOrNone",
         "exactlyOne",
         "atLeastOne"
+      ]
+    },
+    "BrokerSuggestion": {
+      "description": "Advisory repo hint suggesting a built-in Through LPM preset and optional task action for a key.\nNever accepts hosts, placements, path policies, or custom CAs.",
+      "type": "object",
+      "properties": {
+        "presetId": {
+          "description": "Built-in broker preset identifier (e.g. `\"cloudflare\"`, `\"stripe\"`, `\"postgresql\"`).",
+          "type": "string"
+        },
+        "action": {
+          "description": "Optional built-in task/capability identifier scoped to `preset_id` (e.g. `\"read-dns-records\"` for `\"cloudflare\"`, `\"connect-read-only\"` for `\"postgresql\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Optional short sanitized explanation (at most 240 UTF-8 bytes) shown in Vault before user review.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "presetId"
       ]
     },
     "EnvironmentsConfig": {
