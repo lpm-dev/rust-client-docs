@@ -66,7 +66,7 @@ All fields are optional. Defaults below apply when no higher-priority configurat
 | [`minimumReleaseAge`](#minimumreleaseage) | Non-negative integer, seconds | `0`. |
 | [`minimumReleaseAgePolicy`](#minimumreleaseagepolicy) | `"direct"` or `"strict"` | `"direct"`. |
 | [`minimumReleaseAgeExclude`](#minimumreleaseageexclude) | Selector array | Empty. |
-| [`engineStrict`](#enginestrict) | Boolean | `true`. |
+| [`engineStrict`](#enginestrict) | Boolean | `true` (root), `false` (required dependencies). |
 | [`overrides`](#overrides) | Selector-to-range object | Empty. |
 | [`patchedDependencies`](#patcheddependencies) | Package-to-patch object | Empty. |
 | [`peerDependencyRules`](#peerdependencyrules) | Peer-rule object | Empty. |
@@ -334,13 +334,20 @@ Manage the project list with [`lpm trust release-age-exclude`](/docs/packages/tr
 ```
 
 The workspace-root value controls engine checks. Member values do not replace it.
-LPM CLI checks root `engines.lpm` and `engines.node`, plus selected dependencies' Node requirements during installation.
 
-A required dependency with an incompatible Node requirement fails installation.
-A package reachable only through optional dependencies is omitted instead.
-With `false`, incompatible dependencies remain installed and human-readable output shows warnings.
+By default, LPM CLI enforces root `engines.lpm` and `engines.node`, skips incompatible optional dependencies, and warns on incompatible required dependencies.
+When you set `engineStrict` to `true`, incompatible required dependencies also fail installation.
+When you set `engineStrict` to `false`, root and dependency mismatches produce warnings, and incompatible optional dependencies stay installed.
 
-Precedence: `--no-engine-strict` → root project value → user `engine-strict` → `true`.
+Precedence from highest to lowest:
+
+1. `--no-engine-strict` CLI flag.
+2. Workspace root `package.json > lpm.engineStrict`.
+3. Project root `.npmrc` `engine-strict`.
+4. User `~/.lpm/config.toml` `engine-strict`.
+5. User `~/.npmrc` (or `NPM_CONFIG_USERCONFIG`) `engine-strict`.
+6. Default split policy (strict root, warn-only required dependencies).
+
 See [Node version pinning](/docs/dev/node-version-pinning).
 
 ### `overrides`
@@ -369,8 +376,9 @@ An exact target pins one version. A range selects the newest eligible version in
 Security and platform checks still apply.
 
 Root entries apply to every workspace member. Member entries extend the same field, with member values winning on duplicate selectors.
-Across fields, precedence is `lpm.overrides` → top-level `overrides` → `resolutions`.
+Across fields, precedence is `lpm.overrides` → top-level `overrides` → `resolutions` → `pnpm.overrides`.
 
+Targets can be version ranges, aliases, catalog references, or workspace references (`workspace:*`, `workspace:^`, `workspace:~`, or a relative path inside the workspace).
 Targets must be strings. Nested npm override objects produce warnings and do not apply.
 Multi-segment selectors such as `a>b>c` fail installation.
 
@@ -624,8 +632,8 @@ See [npm compatibility](/docs/packages/npm-compatibility) for supported behavior
 ```
 
 Members reference these ranges with `catalog:` or `catalog:<name>`.
-LPM CLI also reads `pnpm-workspace.yaml > catalog` and `catalogs`.
-On duplicate entries, root `package.json > catalogs` takes priority.
+LPM CLI also reads Bun `package.json > workspaces.catalog` and `workspaces.catalogs`, `pnpm-workspace.yaml > catalog` and `catalogs`, and Yarn 4 `.yarnrc.yml > catalogs`.
+On duplicate entries, precedence is root `package.json > catalogs` and `catalog`, then `workspaces.catalogs` and `workspaces.catalog`, then `pnpm-workspace.yaml`, then `.yarnrc.yml`.
 
 Catalog values must be package ranges. A catalog cannot reference another catalog.
 See [`lpm catalog`](/docs/packages/catalog).
