@@ -62,20 +62,21 @@ A missing YAML file is allowed. A `pnpm-workspace.yaml` without `packages` holds
 
 Release and version scans also bound pattern counts, directory entries, and path storage. See [project size limits](/docs/project-setup#local-configuration-size-limits).
 
-`lpm.json` does not declare workspace members. It can define [tasks](/docs/dev/run) for those members:
+`lpm.json` does not declare workspace members. A single root `lpm.json` can define shared [tasks](/docs/dev/run) for every member that declares a matching script:
 
-```json title="packages/web/lpm.json"
+```json title="lpm.json at the workspace root"
 {
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "cache": true,
       "outputs": ["dist/**"]
     }
   }
 }
 ```
 
-Each member defines its own tasks. Members do not inherit root task definitions. `^build` requires upstream members to finish their build tasks first. Each upstream member must define that task.
+Members inherit matching root task rules by name and can override individual fields in their own `lpm.json`. Inherited `^build` dependencies run matching upstream build scripts first and skip upstream members that do not define `build`.
 
 ```bash
 lpm run build --filter web
@@ -233,6 +234,8 @@ CLI patterns append to these defaults. There is no one-run flag that clears the 
 | [`lpm uninstall`](/docs/packages/uninstall) | Filters, `-w`, and `--fail-if-no-match`. |
 | [`lpm run`](/docs/dev/run), [`lpm test`](/docs/dev/test), [`lpm bench`](/docs/dev/bench), [`lpm lint`](/docs/dev/lint), [`lpm fmt`](/docs/dev/fmt), [`lpm check`](/docs/dev/check) | Filters, `--all`, `--affected`, `--base`, and `--fail-if-no-match`. |
 | [`lpm filter`](#filter-grammar) | Positional expressions, production filters, `--explain`, and `--fail-if-no-match`. |
+| [`lpm verify`](#lpm-verify) | `--affected`, `--base`, `--filter`, `--no-cache`, and `--json`. |
+| [`lpm workspace context`](#lpm-workspace-context) | `--json` for package graph, tasks, entrypoints, and sibling worktree overlaps. |
 | [`lpm deploy`](#lpm-deploy) | A regular or production filter that selects exactly one member. |
 
 `--all` cannot combine with filters or `--affected`. Git ignore and test patterns apply to commands with Git-based selection.
@@ -263,6 +266,37 @@ lpm catalog show --resolved --json
 ```
 
 See [`lpm catalog`](/docs/packages/catalog) for YAML declarations and cleanup. See [save policy](/docs/packages/save-policy#catalogs-take-precedence) for automatic conversion.
+
+## `lpm verify`
+
+Run read-only install freshness, typecheck, lint, and test checks in one command.
+
+```bash
+lpm verify
+lpm verify --affected --json
+lpm verify --affected --base origin/main --filter web --json
+lpm verify --no-cache
+```
+
+`lpm verify` runs four stages in order:
+
+1. `install_freshness` — validates `lpm.toml`, checks pending install recovery state, verifies `lpm.lock` fixed-point integrity, and checks that installed dependencies match `package.json` and `lpm.lock` without modifying disk.
+2. `typecheck` — runs `typecheck` (or `check`) scripts or `lpm.json` tasks.
+3. `lint` — runs `lint` scripts or `lpm.json` tasks.
+4. `test` — runs `test` scripts or `lpm.json` tasks (skipping npm's default placeholder test script).
+
+`--affected` includes both tracked changes against the base ref and non-ignored untracked files. When both `--affected` and `--filter` are passed, `lpm verify` runs their intersection. Failures print a compact tail (up to 30 lines / 4 KiB) plus an exact rerun command, and write full secret-masked logs to `.lpm/logs/`.
+
+## `lpm workspace context`
+
+Inspect the workspace package graph, inherited tasks, package entrypoints, and sibling Git worktree overlaps without running a background daemon.
+
+```bash
+lpm workspace context
+lpm workspace context --json
+```
+
+In a Git repository with linked worktrees, `lpm workspace context` compares uncommitted and unmerged branch changes across sibling worktrees and reports `overlapping_packages` when two checkouts touch the same workspace package. Outside a monorepo, it returns a single-package summary.
 
 ## `lpm deploy`
 
