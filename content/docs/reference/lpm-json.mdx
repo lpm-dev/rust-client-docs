@@ -352,6 +352,36 @@ Use `lpm env print --client-only --format json` to print declared browser-visibl
 This command requires a non-empty schema and excludes undeclared and server values.
 Cloud metadata preserves root exposure policy under `envSchemaConfig` alongside the variable rules.
 
+### Workspace contract composition and `strictClosure`
+
+In a workspace, LPM CLI composes `envSchema` rules from internal workspace dependencies automatically.
+LPM CLI follows `dependencies`, `optionalDependencies`, and required `peerDependencies` transitively.
+It excludes `devDependencies` and optional peer dependencies.
+
+Composition is monotonic:
+
+- A consumer can add variables or tighten numeric, length, protocol, and enum constraints.
+- A consumer cannot remove or weaken a dependency's `required`, `secret`, or `client` rules.
+- A dependency cannot widen a consumer's `clientPrefixes` or downgrade GitHub Actions storage to readable `ci: "variable"`.
+- Incompatible definitions fail with `env.contract_conflict` and list the conflicting packages.
+
+Set `"strictClosure": true` on `envSchema` to limit Vault injection and credential-broker leases to variables declared in the composed schema closure:
+
+```json
+{
+  "envSchema": {
+    "strictClosure": true,
+    "vars": {
+      "DATABASE_URL": { "required": true, "format": "url", "secret": true }
+    }
+  }
+}
+```
+
+When `strictClosure` is `true` on a package or any reachable workspace dependency, LPM CLI omits undeclared Vault secrets from child processes.
+`strictClosure` propagates monotonically from dependencies to consumers.
+It combines with task-level `vaultEnv` allowlists by intersection.
+
 Variable names contain 1–256 ASCII letters, numbers, or underscores.
 The first character must be a letter or underscore.
 Unknown fields, duplicate variable definitions, invalid names, invalid patterns, and invalid defaults stop the command before a child process starts.
@@ -556,6 +586,8 @@ lpm env schema --json
 
 `schema` checks declarations and imports without loading environment values.
 JSON results include stable diagnostic codes, source pointers, declaration origins, and a content fingerprint.
+When internal workspace dependencies contribute rules, JSON results also include `workspaceDependencies` and `declaredBy`.
+When `strictClosure` is active, JSON results include `"strictClosure": true`.
 Diagnostics omit value literals.
 
 Imported files participate in task cache keys and watch reloads, including files outside configured task inputs.
