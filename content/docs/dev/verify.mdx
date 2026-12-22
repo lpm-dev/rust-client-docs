@@ -1,0 +1,94 @@
+---
+title: lpm verify
+description: Run read-only install freshness, typecheck, lint, and test checks in one command.
+---
+
+Run read-only dependency freshness, typecheck, lint, and test stages in one command.
+
+```bash
+lpm verify [--affected[=<REF>]] [--base <REF>] [--filter <EXPR>] [--no-cache] [--json]
+```
+
+## Quickstart
+
+Run every verification stage for the current project or workspace:
+
+```bash
+lpm verify
+```
+
+Run only for workspace packages changed since the merge base with `origin/main` and print machine-readable output:
+
+```bash
+lpm verify --affected --json
+```
+
+## Examples
+
+```bash
+# Verify every package in a workspace
+lpm verify
+
+# Verify only packages affected by Git changes (tracked and untracked)
+lpm verify --affected
+
+# Compare against an explicit Git ref
+lpm verify --affected=origin/main
+lpm verify --affected --base origin/release
+
+# Intersect Git changes with a workspace filter
+lpm verify --affected --filter @acme/web --json
+
+# Run without reading or writing the task cache
+lpm verify --no-cache
+```
+
+## How stages run
+
+`lpm verify` runs four stages in order and stops after `install_freshness` if dependencies are out of date.
+
+1. `install_freshness`: LPM CLI reads `lpm.toml`, checks for unfinished install recovery state, checks `lpm.lock` fixed-point consistency, and makes sure that installed `node_modules` match `package.json` and `lpm.lock`. This stage never writes to `node_modules` or `lpm.lock`.
+2. `typecheck`: LPM CLI runs the `typecheck` script or `lpm.json` task for each selected package. If a package has no `typecheck` task, LPM CLI falls back to `check`.
+3. `lint`: LPM CLI runs the `lint` script or `lpm.json` task for each selected package.
+4. `test`: LPM CLI runs the `test` script or `lpm.json` task for each selected package. LPM CLI skips the default npm placeholder test script.
+
+If no selected package declares a task for a stage, LPM CLI marks that stage as `skipped`.
+
+## Workspace behavior and `lpm.json`
+
+`lpm verify` reads tasks from both `package.json` scripts and [`lpm.json`](/docs/reference/lpm-json). In a workspace, members inherit matching task rules from the root `lpm.json`, including `dependsOn`, `inputs`, `outputs`, and `cache`.
+
+- `lpm verify` shares task cache keys with [`lpm run`](/docs/dev/run). A cached result from `lpm run` produces a cache hit in `lpm verify`.
+- Upstream `^task` dependencies run before the selected package. If a skipped upstream workspace package has no matching script, LPM CLI hashes its package source files into the downstream cache key.
+- In a workspace, `lpm verify` skips root scripts that delegate to the entire workspace (such as `lpm run --all`, `pnpm -r`, or `turbo run`) so workspace members do not run twice. Single-target root scripts still run.
+- `--affected` includes tracked changes against the base ref and non-ignored untracked files. When you pass both `--affected` and `--filter`, LPM CLI runs their intersection.
+- To prevent infinite loops, LPM CLI sets `LPM_VERIFY_ACTIVE` for child processes and stops if a child invokes `lpm verify` for the same project root.
+
+## Compatibility with a project `verify` script
+
+If you run bare `lpm verify` with no flags and your project defines a `verify` script in `package.json` or a `verify` task in `lpm.json`, LPM CLI runs your project script or task.
+
+If you want the built-in verification pipeline in that project, pass a pipeline flag such as `--json`, `--affected`, `--filter`, `--base`, or `--no-cache`.
+
+## Failure output and logs
+
+When a stage fails, LPM CLI prints a short failure tail (up to 30 lines or 4 KiB per failure) and an exact rerun command. LPM CLI writes the complete, secret-masked log to `.lpm/logs/` inside the project root.
+
+With `--json`, the output includes `steps`, `failures`, `log_path`, and a structured `remediation` object with `actor`, `summary`, and `command`.
+
+## Flags
+
+| Flag | Description |
+| --- | --- |
+| `--affected[=<REF>]` | Select workspace packages changed relative to `<REF>` or the default merge base with `origin/HEAD` or `origin/main`. |
+| `--base <REF>` | Set the Git base ref for `--affected`. |
+| `-F, --filter <EXPR>` | Select workspace packages matching `<EXPR>`. Repeatable. Intersects with `--affected` when both are passed. |
+| `--no-cache` | Bypass the task cache for this run. |
+| `--json` | Print a structured JSON report for scripts and coding agents. |
+
+## See also
+
+- [Workspaces](/docs/packages/workspaces)
+- [`lpm run`](/docs/dev/run)
+- [`lpm.json`](/docs/reference/lpm-json)
+- [Lockfile](/docs/packages/lockfile)
