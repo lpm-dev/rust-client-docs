@@ -91,22 +91,53 @@ Any target flag replaces `publish.registries`. Per-target configuration still ap
 | `registries` | Array of `lpm`, `npm`, `github`, `gitlab`, or custom registry URLs. |
 | `lpm.name` | LPM.dev Registry name. Defaults to the manifest name. |
 | `npm.name` | npm and custom-registry name. Defaults to the manifest name. |
-| `npm.access` | `public` or `restricted`. Default: `public`. |
-| `npm.tag` | Dist-tag for all npm-compatible targets. Default: `latest`. |
-| `npm.registry` | Endpoint for the npm target. Default: `https://registry.npmjs.org`. |
+| `npm.access` | `public` or `restricted`. Without it, LPM CLI uses `publishConfig.access`, and then sends no access. The registry then decides. |
+| `npm.tag` | Dist-tag for all npm-compatible targets. Falls back to `publishConfig.tag`, then `latest`. |
+| `npm.registry` | Endpoint for the npm target. Falls back to `publishConfig`, then `https://registry.npmjs.org`. |
 | `npm.otpRequired` | Request npm OTP before the first upload attempt. Default: `false`. |
 | `github.name` | GitHub name. Falls back to `npm.name`, then the manifest name. |
-| `github.access` | Falls back to `npm.access`, then `public`. |
+| `github.access` | Falls back to `npm.access`. Without either, the registry decides. |
 | `gitlab.name` | GitLab name. Falls back to `npm.name`, then the manifest name. |
-| `gitlab.access` | Falls back to `npm.access`, then `public`. |
+| `gitlab.access` | Falls back to `npm.access`. Without either, the registry decides. |
 | `gitlab.projectId` | Required GitLab project ID as a string. |
 | `gitlab.registry` | GitLab instance URL. Default: `https://gitlab.com`. |
 
 There are no `publish` fields for script consent, minimum quality score, or provenance. Use the relevant flags or provenance configuration described below.
 
+### Use `publishConfig` from `package.json`
+
+npm-compatible targets also read `publishConfig` in `package.json`, as npm, pnpm, and Yarn do. A field in `lpm.json` replaces the same field in `publishConfig`.
+
+```json
+{
+  "name": "@acme/core",
+  "version": "1.0.0",
+  "publishConfig": {
+    "access": "restricted",
+    "tag": "next",
+    "@acme:registry": "https://registry.example.com/npm"
+  }
+}
+```
+
+| Field in `publishConfig` | Behavior |
+| --- | --- |
+| `access` | `public` or `restricted`. `private` means `restricted`, and `null` leaves the choice to the registry. |
+| `tag` | Dist-tag for all npm-compatible targets. |
+| `registry` | Endpoint for the npm target. |
+| `@scope:registry` | Endpoint for the npm target when the published name has that scope. It replaces `registry`. |
+| `directory` | See [Publish a build directory](#publish-a-build-directory). |
+| `provenance`, `provenance-file` | See [Provenance](#provenance). |
+
+`publishConfig` does not select targets. Use `publish.registries` or a target flag for that.
+
+When no file sets `access`, LPM CLI sends none. npm then keeps the access of a package that exists, and publishes a new scoped package as `restricted`. To publish a new scoped package for everyone, set `access` to `public`.
+
+`lpm publish --check` and `lpm publish --dry-run` show the registry, tag, and access that each npm-compatible target gets.
+
 ### Publish a prerelease or backport
 
-For an npm-compatible prerelease, set an explicit tag in `lpm.json`:
+For an npm-compatible prerelease, set an explicit tag in `lpm.json` or in `publishConfig`:
 
 ```json
 {
@@ -122,7 +153,7 @@ lpm version 2.0.0-rc.1 --no-git-tag-version
 lpm publish --npm --yes
 ```
 
-[`lpm version`](/docs/packages/version) changes the version. Normal publication has no `--tag` flag. All npm-compatible targets use `publish.npm.tag`.
+[`lpm version`](/docs/packages/version) changes the version. Normal publication has no `--tag` flag. All npm-compatible targets use the same tag.
 
 An implicit `latest` also fails if the registry already contains a higher nondeprecated stable version. For a backport, configure an explicit tag such as `legacy`.
 
@@ -404,7 +435,7 @@ Generated provenance requires a supported CI identity with audience `sigstore`. 
 
 Signing or transparency-log failure stops the affected upload with `provenance_signing`. LPM CLI does not silently publish that target without requested provenance. A missing or unusable CI identity token fails with `oidc`.
 
-npm-compatible provenance requires effective `public` access. `restricted` access fails before signing, file validation, or upload.
+npm refuses provenance for a package that is not public. Before the first upload, and also with `--dry-run`, LPM CLI makes sure that every target that needs provenance has `public` access or already shows the package to everyone. If one does not, nothing is published.
 
 `--provenance-file` accepts a verified Sigstore bundle up to 10 MiB. Its subject and SHA-512 digest must match the final target artifact. A bundle that can't be read or doesn't match fails with `provenance_signing`. Any target selection containing LPM.dev Registry rejects this flag, including mixed selections.
 

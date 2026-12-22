@@ -121,8 +121,8 @@ lpm run lint test build --parallel
 lpm run lint test build --parallel --no-bail --stream
 ```
 
-With `--parallel`, independent tasks run in batches of up to one task per available processor. Each batch starts when the previous one finishes. Long-running watchers past the first batch therefore never start; run them as [`lpm dev`](/docs/dev/dev) services instead.
-By default, a failure prevents the next batch from starting. Already running tasks finish.
+With `--parallel`, each task that you name starts as soon as its prerequisites finish, so `lpm run dev:api dev:web dev:docs --parallel` starts all three watchers. Prerequisites that you do not name share the available processors, one task for each.
+By default, no task starts after a failure. Already running tasks finish.
 With `--no-bail`, independent tasks continue. Tasks whose prerequisites failed remain skipped.
 
 On Unix, Ctrl+C or SIGTERM stops the running scripts. LPM CLI forwards SIGTERM, which reaches only LPM CLI when it runs as a container's main process or under an IDE's stop button, to each script and its descendants. A terminal Ctrl+C already reaches the scripts, so LPM CLI doesn't send it again. Each script has 5 seconds to finish its cleanup before LPM CLI stops what remains. An interrupted run exits with `130` for SIGINT or `143` for SIGTERM.
@@ -209,6 +209,29 @@ Later files override earlier files. Safe inherited values take precedence over f
 Project secrets from [lpm env](/docs/dev/env) override file values.
 Configured files and symlinks must remain inside the project.
 
+### Tools that load `.env` files
+
+Many tools load `.env` files themselves, in an order that depends on their mode. Next.js, for example, reads `.env.production` for `next build`. Such a tool never replaces a variable that the environment already has.
+
+When you select no environment, LPM CLI finds these tools in the command. If a tool reads another value for a name than the one in `.env` or `.env.local`, LPM CLI does not set that name. The tool then uses the value from its own file.
+
+| Tool | Names that LPM CLI can leave to it |
+| --- | --- |
+| Next.js, Nuxt, Astro, Expo, Gatsby, Create React App, Vue CLI, SvelteKit, Parcel, Rsbuild, React Router, Remix, Waku, Wrangler, Nx | Every name in the files that the tool loads for its mode. |
+| Vite, Vitest, VitePress, vite-node | Names that start with `VITE_`, or with the `envPrefix` of the Vite configuration, and names that their values refer to as `$NAME`. If the configuration uses `loadEnv`, SvelteKit, or the Remix plugin, every name. Other names keep the value from `.env`, because the tool does not pass them on. |
+| Storybook | Names that start with `STORYBOOK_` or `VITE_`. |
+| `node --env-file`, `dotenv`, `dotenvx`, `env-cmd`, `dotenv-flow`, Bun | Names in the files that the command names or the tool loads. |
+
+LPM CLI also finds a tool behind `npx`, `cross-env`, `concurrently`, `npm-run-all`, `start-server-and-test`, `cd <folder> &&`, and other scripts of the package, together with the arguments that a script passes on. It reads the folder of the files from the arguments of the tool, and from `root` and `envDir` in a Vite configuration if they are plain strings.
+
+`.env.local` stays above a tool that reads only `.env`, such as Nuxt. If a command names its file, as `node --env-file=.env` does, that file decides.
+
+These values always reach the tool: values from your shell, project secrets, service variables, and `env.define` entries.
+If you select an environment with `--env`, `tasks.<name>.env`, or `env.<name>`, the LPM CLI file order applies to every tool.
+A command that starts none of these tools gets every value from `.env` and `.env.local`.
+
+One command line has one environment. In `node seed.js && next build`, `seed.js` also does not get the names that LPM CLI leaves to Next.js. If `seed.js` needs them, make it a separate script.
+
 LPM CLI strips inherited credentials and protected runtime variables before it starts project commands.
 Explicit project secrets remain available. Files, secrets, and schema defaults cannot inject protected runtime hooks such as `NODE_OPTIONS`.
 
@@ -231,8 +254,8 @@ lpm run build --no-cache
 
 The cache key includes the command, arguments, input files, environment, Node and Bun versions, platform, and prerequisite identities.
 Neither the project's location nor the directory you run the command from affects it.
-An empty `inputs` list uses the default source and configuration patterns.
-Declare additional inputs if the build reads other files.
+Without `inputs`, the key covers every file of the package that Git does not ignore, and its `.env` files. See [default inputs](/docs/dev/task-runner#cache-key).
+Declare `inputs` to use fewer files, or files that Git ignores.
 
 By default, inherited variables also affect the key.
 `cacheEnv` selects those inherited names. An empty array excludes inherited values.
@@ -265,6 +288,8 @@ Watch mode doesn't follow symbolic links to directories. A change counts at its 
 Task configuration changes update the graph and watch scope. Restart the session after runtime-pin changes.
 
 On macOS, [periodic metadata checks](/docs/dev/task-runner#watch-mode) recover missed change notifications.
+
+The first Ctrl+C or SIGTERM stops the running command and ends the session.
 
 Watch runs bypass the task cache.
 `--watch` cannot be combined with multiple requested task names, workspace selection, or `--json`.
