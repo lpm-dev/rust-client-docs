@@ -471,7 +471,7 @@ lpm install --linker=isolated
 lpm install react --linker=hoisted
 ```
 
-Linker precedence is: CLI flag, user `linker` configuration, `LPM_LINKER`, project `lpm.linker`, then the automatic default.
+Linker precedence is: CLI flag (`--linker`), `LPM_LINKER`, project `lpm.linker` (or the owning workspace root's `lpm.linker`), user `linker` configuration, then the automatic default.
 
 Project package files are separate from canonical store files.
 Supported filesystems can share their physical storage through copy-on-write. Other filesystems use independent copies.
@@ -497,15 +497,24 @@ JSON output includes diagnostics under `peer_issues`.
 
 ### Engines enforcement
 
-LPM CLI enforces the workspace root's `engines.lpm` and `engines.node` requirements.
-It also checks `engines.node` for each selected dependency.
+By default, LPM CLI enforces `engines.lpm` and `engines.node` for the project or workspace root.
+If the root requirement fails, installation stops.
 
-A required dependency with an incompatible Node requirement fails the install.
-An incompatible dependency reachable only through optional edges is skipped.
+By default, LPM CLI checks `engines.node` for each selected dependency with two rules:
+
+- Incompatible optional dependencies are skipped when Node is available on `PATH`.
+- Incompatible required dependencies show warnings and remain installed.
+
+LPM CLI prints up to five individual dependency warnings and a summary line when more packages fail.
+If you set engine strictness to `true`, incompatible required dependencies stop installation too.
+If you set engine strictness to `false` or pass `--no-engine-strict`, root and required dependency mismatches show warnings, and optional mismatches stay installed.
+
 These checks also apply to warm, frozen, and offline installs.
+For `lpm dlx`, LPM CLI enforces the direct tool package's `engines.node` strictly by default.
 
 The Node version comes from the script `PATH`, including selected managed runtimes.
-LPM CLI records the version each Node executable reports, and asks again when the executable, the project's Node version files, or version-manager settings change.
+LPM CLI records the version each Node executable reports.
+It asks again when the executable, project Node version files, or version-manager configuration changes.
 It asks version-manager shims every time, and `lpm install --force` always asks.
 LPM CLI does not install a runtime to satisfy an engine range.
 If no compatible Node is available, select one with [`lpm use`](/docs/dev/use):
@@ -515,14 +524,21 @@ lpm use node@22
 lpm install
 ```
 
-Use warning-only checks for one run:
+To use warning-only checks for one run, run:
 
 ```bash
 lpm install --no-engine-strict
 ```
 
-Persistent values are `lpm.engineStrict = false` or user `engine-strict = false`.
-Precedence is: CLI flag, project configuration, user configuration, then enforcement enabled.
+Engine strictness uses this precedence order, from highest to lowest:
+
+1. `--no-engine-strict` CLI flag.
+2. Workspace root `package.json > lpm.engineStrict`.
+3. Project root `.npmrc` with `engine-strict=true` or `engine-strict=false`.
+4. User `~/.lpm/config.toml` key `engine-strict`.
+5. User `~/.npmrc` (or `NPM_CONFIG_USERCONFIG`) with `engine-strict=true` or `engine-strict=false`.
+6. Default split policy: strict root, skip incompatible optional dependencies, and warn on incompatible required dependencies.
+
 Other package-manager engine keys produce warnings and are not enforced.
 
 ## Lifecycle scripts
@@ -1032,11 +1048,11 @@ See [Terminal output](/docs/reference/terminal-output) for output channels and [
 | `--offline` | Replay the lockfile and store without network requests. Rejects package arguments |
 | `--frozen-lockfile` | Require a matching lockfile without changes to either lockfile |
 | `--no-frozen-lockfile` | Disable automatic frozen mode in CI |
-| `--force` | Resolve, download, and link again. Cannot combine with frozen mode |
+| `--force` | Resolve, download, and link again. Skips platform-incompatible required dependencies on this host while keeping them in `lpm.lock`. Cannot combine with frozen mode |
 | `--linker <isolated\|hoisted>` | Override the package layout for this run |
 | `--strict-peer-dependencies` | Fail on missing required peers, mismatches, or conflicting peer requirements |
 | `--no-strict-peer-dependencies` | Use peer warnings instead of strict failures |
-| `--no-engine-strict` | Use warning-only project and dependency engine checks |
+| `--no-engine-strict` | Use warning-only root and dependency engine checks for this run |
 | `--strict-integrity` | Reject registry packages without integrity metadata and new remote tarball dependencies without declared SRI |
 
 Registry packages need `dist.integrity` or `dist.shasum`. Remote tarball dependencies need declared SRI on first use.

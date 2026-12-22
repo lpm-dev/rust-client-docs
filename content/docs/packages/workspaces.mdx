@@ -48,6 +48,7 @@ The object form is also supported:
 ```
 
 Each matching directory must contain a `package.json`. Use `*` for one path segment and `**` for recursive patterns.
+Members can share a package name, such as example fixtures, when no dependency or override references that ambiguous name.
 
 LPM CLI combines patterns from `package.json > workspaces` and `pnpm-workspace.yaml > packages`. Duplicate patterns are processed once.
 
@@ -61,20 +62,21 @@ A missing YAML file is allowed. A `pnpm-workspace.yaml` without `packages` holds
 
 Release and version scans also bound pattern counts, directory entries, and path storage. See [project size limits](/docs/project-setup#local-configuration-size-limits).
 
-`lpm.json` does not declare workspace members. It can define [tasks](/docs/dev/run) for those members:
+`lpm.json` does not declare workspace members. A single root `lpm.json` can define shared [tasks](/docs/dev/run) for every member that declares a matching script:
 
-```json title="packages/web/lpm.json"
+```json title="lpm.json at the workspace root"
 {
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "cache": true,
       "outputs": ["dist/**"]
     }
   }
 }
 ```
 
-Each member defines its own tasks. Members do not inherit root task definitions. `^build` requires upstream members to finish their build tasks first. Each upstream member must define that task.
+Members inherit matching root task rules by name and can override individual fields in their own `lpm.json`. Inherited `^build` dependencies run matching upstream build scripts first and skip upstream members that do not define `build`.
 
 ```bash
 lpm run build --filter web
@@ -130,6 +132,7 @@ A `workspace:` reference requires a matching local package. The provider can be 
 | `workspace:^` | Use the local version with caret semantics. |
 | `workspace:~` | Use the local version with tilde semantics. |
 | `workspace:^1.2.0` | The local version must satisfy `^1.2.0`. |
+| `workspace:./packages/shared` | A relative path inside the workspace. |
 
 These specifications remain unchanged under [save policy](/docs/packages/save-policy).
 
@@ -231,6 +234,8 @@ CLI patterns append to these defaults. There is no one-run flag that clears the 
 | [`lpm uninstall`](/docs/packages/uninstall) | Filters, `-w`, and `--fail-if-no-match`. |
 | [`lpm run`](/docs/dev/run), [`lpm test`](/docs/dev/test), [`lpm bench`](/docs/dev/bench), [`lpm lint`](/docs/dev/lint), [`lpm fmt`](/docs/dev/fmt), [`lpm check`](/docs/dev/check) | Filters, `--all`, `--affected`, `--base`, and `--fail-if-no-match`. |
 | [`lpm filter`](#filter-grammar) | Positional expressions, production filters, `--explain`, and `--fail-if-no-match`. |
+| [`lpm verify`](/docs/dev/verify) | `--affected[=<REF>]`, `--base <REF>`, `-F`/`--filter <EXPR>`, `--no-cache`, and `--json`. |
+| [`lpm workspace context`](#lpm-workspace-context) | `--json` for the package graph, tasks, entrypoints, and sibling worktree overlaps. |
 | [`lpm deploy`](#lpm-deploy) | A regular or production filter that selects exactly one member. |
 
 `--all` cannot combine with filters or `--affected`. Git ignore and test patterns apply to commands with Git-based selection.
@@ -253,7 +258,7 @@ CLI patterns append to these defaults. There is no one-run flag that clears the 
 }
 ```
 
-Members use the root catalog declarations. After a catalog change, refresh the workspace to update the lockfile.
+Members use the root catalog declarations. LPM CLI reads catalogs from root `package.json`, `workspaces.catalog` and `workspaces.catalogs`, `pnpm-workspace.yaml`, and `.yarnrc.yml`. After a catalog change, refresh the workspace to update the lockfile.
 
 ```bash
 lpm catalog list --unused
@@ -261,6 +266,37 @@ lpm catalog show --resolved --json
 ```
 
 See [`lpm catalog`](/docs/packages/catalog) for YAML declarations and cleanup. See [save policy](/docs/packages/save-policy#catalogs-take-precedence) for automatic conversion.
+
+## `lpm verify`
+
+Run read-only install freshness, typecheck, lint, and test stages in one command. See [`lpm verify`](/docs/dev/verify) for full flags and compatibility rules.
+
+```bash
+lpm verify
+lpm verify --affected --json
+lpm verify --affected=origin/main --filter web --json
+lpm verify --no-cache
+```
+
+`lpm verify` runs four stages in order:
+
+1. `install_freshness`: LPM CLI checks `lpm.toml`, pending install recovery state, `lpm.lock` fixed-point consistency, and installed `node_modules` without modifying disk.
+2. `typecheck`: LPM CLI runs `typecheck` (or `check`) scripts and `lpm.json` tasks.
+3. `lint`: LPM CLI runs `lint` scripts and `lpm.json` tasks.
+4. `test`: LPM CLI runs `test` scripts and `lpm.json` tasks, skipping the default npm placeholder test script.
+
+`--affected` includes tracked changes against the base ref and non-ignored untracked files. When you pass both `--affected` and `--filter`, LPM CLI runs their intersection. Failures print a short tail (up to 30 lines or 4 KiB) with an exact rerun command, and write full secret-masked logs to `.lpm/logs/`.
+
+## `lpm workspace context`
+
+Print a compact workspace map with package graph edges, inherited tasks, package entrypoints, and sibling Git worktree overlaps. This command reads local Git state directly and needs no background daemon.
+
+```bash
+lpm workspace context
+lpm workspace context --json
+```
+
+In a Git repository with linked worktrees, LPM CLI compares uncommitted and unmerged branch changes across sibling worktrees. When two checkouts change the same workspace package, `--json` lists that package in `overlapping_packages` and under each entry in `sibling_worktrees`. Outside a monorepo, the command returns a single-package summary with `members`, `root_tasks`, and `verify_command`.
 
 ## `lpm deploy`
 
