@@ -26,7 +26,7 @@ A lockfile pins the graph. The [content-addressable store](/docs/packages/conten
 | --- | --- | --- |
 | `lpm.lock` | Authoritative dependency graph and manifest snapshot | Yes. In a workspace, commit the root lockfile. |
 
-Current installs write lockfile version **13**. Install and inspection commands read `lpm.lock`.
+Current installs write lockfile version **15**. Install and inspection commands read `lpm.lock`.
 
 For the other files that LPM CLI creates and whether to commit them, see [Files LPM CLI creates](/docs/project-files).
 
@@ -64,9 +64,9 @@ Frozen installs preserve the selected graph. Offline installs use local package 
 | `lpm ci --offline` | Combines frozen validation with offline installation. |
 | `lpm install --no-frozen-lockfile` | Explicitly permits lockfile updates, including in CI. |
 
-With an existing lockfile, plain [`lpm install`](/docs/packages/install) automatically uses frozen mode when LPM CLI detects CI. Without a lockfile, plain install can create one. Use [`lpm ci`](/docs/packages/install#frozen-lockfile-and-ci) when CI must reject a missing lockfile.
+With an existing lockfile, plain [`lpm install`](/docs/packages/install) automatically uses frozen mode when LPM CLI detects CI. In a workspace, the lockfile of the workspace counts. So in CI, an install inside a new member that `lpm.lock` does not hold runs frozen and fails, instead of adding the member to `lpm.lock`. Without a lockfile, plain install can create one. Use [`lpm ci`](/docs/packages/install#frozen-lockfile-and-ci) when CI must reject a missing lockfile.
 
-Frozen mode rejects manifest drift, incompatible lockfile schemas, mixed or inconsistent lockfile sections (checked by a frozen fixed-point check before install), package-add requests, and `--force`. LPM CLI leaves `lpm.lock` unchanged in frozen mode. Frozen mode does not disable downloads or lifecycle scripts.
+Frozen mode rejects manifest drift, incompatible lockfile schemas, mixed or inconsistent lockfile sections (checked by a frozen fixed-point check before install), package-add requests, and `--force`. In a workspace, it also rejects an install that includes a project with no importer in `lpm.lock`. An importer is the record of one project in `lpm.lock`. LPM CLI leaves `lpm.lock` unchanged in frozen mode. Frozen mode does not disable downloads or lifecycle scripts.
 
 To prepare the store for offline CI:
 
@@ -126,6 +126,10 @@ The local `.lpm/install-hash` records reusable install state. It is disposable s
 
 An edit to `package.json` that no install step reads leaves the install up to date, such as a change to a script other than a lifecycle script, or reformatting the file. Lifecycle scripts are `preinstall`, `install`, `postinstall`, `preprepare`, `prepare`, `postprepare`, the uninstall scripts, `prepublishOnly`, and `pnpm:devPreinstall`. The same applies to workspace member manifests and to local `file:` and `link:` packages.
 
+An edit to the files of a linked workspace member, or of a `link:` folder, needs no install, because the project links the folder itself. A change to fields of its `package.json` that the install reads, such as `name`, `version`, or `bin`, needs one. See [linked members](/docs/packages/workspaces#linked-members) and [`link:` folders](/docs/packages/install#link-folders).
+
+Under the default store, a `file:` folder and an [injected copy](/docs/packages/workspaces#injected-copies) of a member are copies in the store. An edited, added, or deleted file in the folder makes the next install out of date, also offline. That install refreshes the copy. See [local folders](/docs/packages/install#local-folders).
+
 For dependency changes, use [`lpm install`](/docs/packages/install), [`lpm upgrade`](/docs/packages/upgrade), or the relevant mutation command. Review the resulting manifest and lockfile changes together.
 
 Sorted entries make lockfile changes reproducible and reviewable. A version change can also change transitive packages, peer instances, and workspace records.
@@ -145,15 +149,28 @@ Review and commit the result before you retry CI. For a workspace, add `--recurs
 
 ### Older lockfile schemas
 
-Lockfile versions 1–12 lack the exact package-instance graph required for frozen and offline replay. Run an online mutable install to write version 13:
+Lockfile versions 1–12 lack the exact package-instance graph required for frozen and offline replay. Run an online mutable install to write version 15:
 
 ```bash
 lpm install --no-frozen-lockfile
 ```
 
+Frozen and offline installs still accept version 13. A version 13 file from LPM CLI 0.90.0 can lack the `libc` restriction of Linux native packages. LPM CLI looks up those rows in the registry before it uses the file. The next online install writes version 14 or later when the registry confirms every row. See [Schema 13 lockfiles](/docs/reference/lockfile-format#schema-13-lockfiles).
+
 [`lpm migrate --no-install`](/docs/packages/migrate) intentionally creates a version 12 staging lockfile. It also requires an online install before frozen or offline use.
 
 An older LPM CLI can reject a newer schema. Use a CLI release that supports the committed lockfile.
+
+### Workspace members recorded as copies
+
+Earlier LPM CLI releases recorded workspace members as copies. A frozen or offline install of such a lockfile links the members to their folders and warns. LPM CLI does not record that install as up to date. Write a current lockfile online:
+
+```bash
+lpm install
+git diff -- lpm.lock
+```
+
+Commit the result. See [linked workspace members](/docs/packages/install#linked-workspace-members) for the messages.
 
 ### Missing cached packages
 

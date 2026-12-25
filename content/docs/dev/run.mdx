@@ -193,6 +193,92 @@ Ignored paths do not affect Git-based selection.
 Test-only changes still select their package, but do not select its dependents through affected-package expansion.
 Project defaults also come from the matching keys under `lpm.toml`'s `[workspace]` table.
 
+### Refresh injected copies after a script
+
+```yaml title="pnpm-workspace.yaml"
+syncInjectedDepsAfterScripts:
+  - build
+```
+
+```json title="package.json at the workspace root"
+{
+  "lpm": { "syncInjectedDepsAfterScripts": ["build"] }
+}
+```
+
+When a listed script succeeds in a member, LPM CLI refreshes the [injected copies](/docs/packages/workspaces#injected-copies) of that member in the other projects of the workspace. Each of these projects then has the current files of the member, without an install.
+
+```bash
+lpm run build --filter @acme/ui
+```
+
+```text
+Refreshed the injected copy of @acme/ui in web
+```
+
+LPM CLI reads the list only at the workspace root. The value in the root `package.json` takes precedence over the value in `pnpm-workspace.yaml`.
+
+The refresh follows these runs of a listed script:
+
+- `lpm run <script>` and the `lpm <script>` shortcut in a member.
+- Workspace runs, with `--filter`, `--filter-prod`, `--all`, or `--affected`.
+- A listed task that runs because another task depends on it, through `dependsOn`.
+- Each `--watch` cycle in which the listed task succeeds.
+
+In a workspace run, LPM CLI refreshes the copies of a member before the tasks of the projects that depend on it start. This applies at any `--workspace-concurrency`. A listed task that succeeds refreshes the copies, even when a later task of the same run fails.
+
+The refresh links each project again from its own lockfile, offline. It repeats the last install of the project with the settings that the install recorded:
+
+- The store version and the linker.
+- The integrity and analysis policies.
+- Engine strictness and strict peer checks.
+- The script policy and the sandbox mode.
+
+LPM CLI makes new copies of the member whose script ran. Each other copy links from the store, if the store holds it. Otherwise, LPM CLI makes it from the current files of its folder. The refresh installs no other project and does not change `lpm.lock`. It runs none of the project's own lifecycle scripts. After the refresh, `lpm install` in that project stays up to date.
+
+LPM CLI refreshes only installed projects that copy the member. With `--json`, it prints no `Refreshed` lines.
+
+A listed script can run inside an install, for example as `lpm run build` in the `postinstall` script of a member. Then that install does the refresh. It copies the members that it installs itself. When `lpm install` or `lpm ci` ends, it refreshes the projects that it did not install. This includes the projects outside a filtered selection. The legacy v1 store makes no injected copies, so it refreshes nothing.
+
+The refresh never waits for another install. If LPM CLI cannot refresh a project, it skips the project. The warning gives the command that copies the member again:
+
+| Reason | Warning | Cause |
+| --- | --- | --- |
+| `links_member` | `` web links @acme/ui until its next install: run `lpm install` in <dir> to copy it `` | The lockfile of the project still links the member. For example, the publish directory of the member was not built at the last install. |
+| `lockfile_out_of_date` | `` web's lockfile doesn't match its package.json: run `lpm install` in <dir> to copy @acme/ui again `` | The lockfile of the project records another member differently from its manifest. |
+| `install_running` | `` another install holds web: run `lpm install` in <dir> once it finishes to copy @acme/ui again `` | Another install holds the install lock of the project, or recorded the project again during the refresh. |
+| `install_not_repeatable` | `web was installed with options a refresh can't repeat, such as leaving out its dev dependencies: install it again with the same options to copy @acme/ui again` | The last install used options that a refresh cannot repeat, such as `--prod`. An install record from another LPM CLI release can also cause this. |
+| `store_generation_unknown` | `` web's install doesn't say which store it used: run `lpm install` in <dir> to copy @acme/ui again `` | The install record of the project does not name its store version, and its `node_modules` does not show one store version. |
+
+With `--json`, the run report has an `injected_copies` object when the run refreshed or skipped a copy. It lists each refreshed copy. It also lists each skipped copy with its reason:
+
+```json
+{
+  "success": true,
+  "injected_copies": {
+    "refreshed": [{ "member": "@acme/ui", "project": "web" }],
+    "skipped": [{ "member": "@acme/ui", "project": "docs", "reason": "links_member" }]
+  }
+}
+```
+
+If a refresh fails after the tasks succeed, the run fails with the error code `injected_copy_refresh`. The terminal shows the error under `Injected copy refresh failed`. The message names the project and the command that copies the member again:
+
+```text
+`build` succeeded in @acme/ui, but refreshing its injected copy in web failed: <error>
+  hint        run `lpm install` in /path/to/apps/web
+```
+
+If a task of the run also failed, LPM CLI prints the refresh error, and the run ends with the result of the task.
+
+In a workspace run with `--no-bail`, LPM CLI prints each failed refresh, and the run continues:
+
+- The member counts as failed, so the tasks that depend on its tasks do not run.
+- The tasks of a project whose refresh failed are blocked.
+- The other members run.
+
+A `--watch` cycle prints a failed refresh, also when a task of that cycle failed.
+
 ## Environments and runtimes
 
 ```bash
@@ -288,6 +374,7 @@ With `--json`, child output and cache logs go to stderr. Stdout contains one res
 
 Each task includes `name`, `success`, `cached`, `skipped`, and `duration_ms`.
 Failures can also include `exit_code` and `phase`. Logs and skip reasons are not embedded in task entries.
+When the run refreshed or skipped an [injected copy](#refresh-injected-copies-after-a-script), the result also has `injected_copies`, with `refreshed` and `skipped` lists.
 
 The workspace package count includes members added through `^task` expansion.
 It excludes selected members without the requested task.
