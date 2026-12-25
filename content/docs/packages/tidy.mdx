@@ -96,10 +96,15 @@ There are no CLI overrides or one-run bypass flags for these lists. To inspect a
 LPM CLI checks these sources:
 
 - Imports in `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, and `.cts` files, including TypeScript declarations.
+- Imports in `.vue`, `.svelte`, `.astro`, `.mdx`, and `.html` files, and in stylesheets such as `.css`, `.scss`, and `.less`.
+- Packages that another declared package loads by itself, such as `react-dom` for Next.js or a database driver for an ORM.
+- Commands in `Dockerfile`, `Makefile`, shell scripts, and CI workflow files.
 - Root entrypoints, scripts, tests, and other source directories within the package.
-- `package.json` scripts and `lpm.json` task or service commands.
+- `package.json` scripts, `lpm.json` task or service commands, and `.husky` hooks.
+- The `imports` field, the replacements in `browser`, and tool settings in `package.json`, such as `jest`, `prettier`, and `eslintConfig`.
 - Installed executable names declared by a dependency's `bin` field.
-- Common tool configuration files, such as `eslint.config.js`, `vite.config.ts`, `tsconfig.json`, and `webpack.config.js`.
+- Common tool configuration files, such as `eslint.config.js`, `vite.config.ts`, and `webpack.config.js`. A package name anywhere in such a file counts.
+- `tsconfig*.json` files and the configurations that they reference, including `extends`, `types`, `plugins`, and `jsxImportSource`.
 - Matching type packages, such as `@types/react` for `react` and `@types/node` for Node built-in imports.
 
 The scan recognizes static imports, re-exports, `require()`, and dynamic imports with literal package names. It also recognizes TypeScript import types, import-equals declarations, and `/// <reference types="..." />` directives.
@@ -110,13 +115,17 @@ Script and configuration checks are conservative. Common tool families can remai
 
 ### Scan scope and limits
 
-The source scan skips nested packages with their own `package.json`, unless a published entrypoint points into that package. It also skips linked source paths, hidden directories, `node_modules`, and known build-output directories.
+The source scan skips nested packages with a named `package.json`, unless a published entrypoint points into that package. It also skips linked source paths, hidden directories, `node_modules`, and known build-output directories.
+
+At a workspace root, a package that a member uses in its scripts, source files, or tool settings counts as used, because members can load what the root installs.
 
 If `main`, `module`, `types`, `typings`, `exports`, or `bin` points into `dist` or `build`, that output directory joins the scan.
 
 The limits are 10,000 source files, 2 MiB per file, 64 MiB total, 64 directory levels, 100,000 directory entries, and 100,000 imports.
 
-An unreadable input, special file in place of configuration, invalid source syntax, or exceeded limit stops the command. It does not apply removals from a partial scan.
+A source file with invalid syntax, or one over the size limit, gives a warning and the report continues. `--fix` then stops before it changes anything, because the file can use a package that looks unused. Correct the file or add it to `ignore-paths`.
+
+An unreadable input, special file in place of configuration, or other exceeded limit stops the command. It does not apply removals from a partial scan.
 
 For generated or fixture files that do not describe package usage, add an explicit `ignore-paths` entry. Keep required source files in the scan.
 
@@ -177,7 +186,7 @@ Both modes emit one report. Nested install details do not precede the JSON docum
 | `manifest` | The package manifest path. |
 | `counts` | Declared and imported packages, unused and undeclared findings, ignored findings, removals, and remaining findings. |
 | `unused` | Unused declarations with their section, version specifier, reason, and `fixable` status. |
-| `phantoms` | Undeclared imports with a file, line, and import count. |
+| `phantoms` | Undeclared imports with a file, line, and import count. When a script runs a command from an undeclared package, `command` names it. |
 | `removed` | Declarations removed by this invocation. |
 | `ignored` | Findings suppressed by package-name ignore rules. |
 | `elapsed_ms` | Elapsed command time in milliseconds. |
