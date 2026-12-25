@@ -55,11 +55,16 @@ All fields are optional. Defaults below apply when no higher-priority configurat
 | Field | Type | Default |
 | --- | --- | --- |
 | [`linker`](#linker) | `"hoisted"` or `"isolated"` | Automatic. |
+| [`resolutionMode`](#resolutionmode) | `"highest"` or `"lowest-direct"` | `"highest"`. |
 | [`strictDeps`](#strictdeps) | `"strict"`, `"warn"`, or `"loose"` | `"warn"`. |
+| [`injectWorkspacePackages`](#injectworkspacepackages) | Boolean, workspace root only | `false`. |
+| [`syncInjectedDepsAfterScripts`](#syncinjecteddepsafterscripts) | Script-name array, workspace root only | Empty. |
 | [`autoInstallPeers`](#autoinstallpeers) | Boolean | `true`. |
 | [`strictPeerDependencies`](#strictpeerdependencies) | Boolean | `false`. |
 | [`catalogMode`](#catalogmode) | `"manual"`, `"prefer"`, or `"strict"` | `"manual"`. |
 | [`cleanupUnusedCatalogs`](#cleanupunusedcatalogs) | Boolean | `false`. |
+| [`verifyDepsBeforeRun`](#verifydepsbeforerun) | `"off"`, `"warn"`, `"error"`, `"prompt"`, `"install"`, or `false` | Command default. |
+| [`audit`](#audit) | Audit ignore policy object | Empty. |
 | [`scriptPolicy`](#scriptpolicy) | `"deny"`, `"allow"`, or `"triage"` | `"deny"`. |
 | [`triageAdvisor`](#triageadvisor) | Provider name | `"none"`. |
 | [`trustedDependencies`](#trusteddependencies) | Name array or binding object | Empty. |
@@ -68,7 +73,10 @@ All fields are optional. Defaults below apply when no higher-priority configurat
 | [`minimumReleaseAgeExclude`](#minimumreleaseageexclude) | Selector array | Empty. |
 | [`engineStrict`](#enginestrict) | Boolean | `true` (root), `false` (required dependencies). |
 | [`overrides`](#overrides) | Selector-to-range object | Empty. |
+| [`packageExtensions`](#packageextensions) | Selector-to-extension object | Empty. |
 | [`patchedDependencies`](#patcheddependencies) | Package-to-patch object | Empty. |
+| [`allowUnusedPatches`](#allowunusedpatches) | Boolean | `false`. |
+| [`unsharedPackages`](#unsharedpackages) | Array of names or `prefix*` patterns | Empty. |
 | [`peerDependencyRules`](#peerdependencyrules) | Peer-rule object | Empty. |
 | [`scripts`](#the-lpmscripts-block) | Lifecycle and sandbox configuration | See field table. |
 | [`skills`](#skills) | Dependency skills policy | No dependency skills link, except reviewed LPM.dev package skills. |
@@ -100,6 +108,18 @@ lpm install --linker isolated
 ```
 
 See [dependency layout](/docs/packages/dependency-graph) and [`lpm install`](/docs/packages/install).
+
+### `resolutionMode`
+
+```json
+{ "lpm": { "resolutionMode": "lowest-direct" } }
+```
+
+Selects how LPM CLI chooses versions for direct semver ranges during resolution.
+`"highest"` is the default. `"lowest-direct"` selects the lowest eligible version for each direct dependency while keeping standard highest selection for transitive dependencies.
+
+Precedence: `--resolution-mode` → `LPM_RESOLUTION_MODE` → `package.json > lpm.resolutionMode` → `pnpm-workspace.yaml > resolutionMode` → `./lpm.toml` → workspace `lpm.toml` → `~/.lpm/config.toml` → `"highest"`.
+Invalid values fail installation. See [direct resolution mode](/docs/packages/resolver#direct-resolution-mode-highest-vs-lowest-direct).
 
 ### `strictDeps`
 
@@ -136,6 +156,29 @@ If a strict check fails, correct the import or declare the dependency:
 ```bash
 lpm install missing-package
 ```
+
+### `injectWorkspacePackages`
+
+```json title="package.json at the workspace root"
+{ "lpm": { "injectWorkspacePackages": true } }
+```
+
+With `true`, every project in the workspace installs its workspace dependencies as [injected copies](/docs/packages/workspaces#injected-copies), not as links to the folders of the members. Some dependencies stay links, such as a dependency declared with `link:`. [Injected copies](/docs/packages/workspaces#injected-copies) lists them.
+LPM CLI reads this field only in the `package.json` of the workspace root. The value in a member has no effect.
+
+Precedence: root `lpm.injectWorkspacePackages` → `pnpm-workspace.yaml > injectWorkspacePackages` → `false`.
+To copy one dependency only, use [`dependenciesMeta`](#dependenciesmeta) in the consumer's manifest.
+
+### `syncInjectedDepsAfterScripts`
+
+```json title="package.json at the workspace root"
+{ "lpm": { "syncInjectedDepsAfterScripts": ["build"] } }
+```
+
+When one of these scripts succeeds in a member through [`lpm run`](/docs/dev/run#refresh-injected-copies-after-a-script), LPM CLI refreshes the injected copies of that member. The refresh applies to the other installed projects of the workspace.
+LPM CLI reads this field only in the `package.json` of the workspace root. The value in a member has no effect.
+
+Precedence: root `lpm.syncInjectedDepsAfterScripts` → `pnpm-workspace.yaml > syncInjectedDepsAfterScripts` → empty. An empty array in the root `package.json` turns off the YAML list.
 
 ### `autoInstallPeers`
 
@@ -201,6 +244,38 @@ LPM CLI checks all four dependency sections, including peers and optional depend
 
 For pnpm workspaces, `pnpm-workspace.yaml > cleanupUnusedCatalogs` enables the same behavior.
 An explicit `package.json > lpm.cleanupUnusedCatalogs` value takes priority.
+
+### `verifyDepsBeforeRun`
+
+```json
+{ "lpm": { "verifyDepsBeforeRun": "error" } }
+```
+
+Controls dependency freshness checks before [`lpm run`](/docs/dev/run), [`lpm exec`](/docs/dev/exec), [`lpm test`](/docs/dev/test), [`lpm bench`](/docs/dev/bench), and [`lpm dev`](/docs/dev/dev). Accepted values are `"off"` (or `false`), `"warn"`, `"error"`, `"prompt"`, and `"install"`.
+
+Precedence: `--no-verify-deps` → `LPM_VERIFY_DEPS_BEFORE_RUN` → project `package.json > lpm.verifyDepsBeforeRun` → workspace root `package.json > lpm.verifyDepsBeforeRun` → `pnpm-workspace.yaml > verifyDepsBeforeRun` → `~/.lpm/config.toml > verify-deps-before-run` → built-in default (`"install"` for `lpm dev`, `"warn"` for script runners in LPM CLI-managed repos, `"off"` otherwise).
+
+### `audit`
+
+```json
+{
+  "lpm": {
+    "audit": {
+      "failOnExpiredIgnores": true,
+      "ignore": [
+        {
+          "id": "GHSA-xxxx-xxxx-xxxx",
+          "reason": "Not reachable in this service.",
+          "expires": "2027-06-01",
+          "packages": ["example-pkg@1.2.3"]
+        }
+      ]
+    }
+  }
+}
+```
+
+Configures advisory exceptions for [`lpm audit`](/docs/packages/audit#ignoring-advisories) and `lpm audit fix`. Each `ignore` item is an advisory ID string or an object with `id` and optional `reason`, `expires` (`YYYY-MM-DD` or RFC 3339), and non-empty `packages` selectors (`name` or `name@version`). Workspace root rules apply to workspace members.
 
 ### `scriptPolicy`
 
@@ -292,7 +367,21 @@ The cooldown delays installation of new package versions. The unit is seconds. `
 A range can select an older eligible version. An exact pin fails during its cooldown.
 The selected version does not exceed the current `dist-tags.latest` target in semantic-version order.
 
-Precedence: CLI → project value → user `minimum-release-age-secs` → `0`, subject to approved security policy.
+Precedence: CLI → project value → user `minimum-release-age-secs` → [release age of npm or pnpm](/docs/packages/install#a-release-age-from-npm-or-pnpm) → `0`, subject to approved security policy.
+
+While the cooldown applies to a package, an install can reuse the cached registry document of that package without asking the registry again. The registry must have confirmed the document less than the cooldown ago, and at most 24 hours ago. This period is the reuse window. A version that the cached document does not list was published after that confirmation. That version is still inside the cooldown, so LPM CLI does not select it anyway.
+
+This reuse does not apply to the items below. They follow the normal cache rules, which ask the registry when the cache lifetime of the registry ends:
+
+- Dist-tag specifiers, such as `latest` or `next`.
+- Ranges that the cached document cannot satisfy. These always ask the registry.
+- Packages outside the cooldown, such as a transitive dependency under the `"direct"` policy.
+- Packages that `minimumReleaseAgeExclude` names by version.
+- Documents that the registry marked `no-cache` or `must-revalidate`.
+
+[LPM Firewall](/docs/guides/firewall) checks do not change.
+
+Within the reuse window, a maintainer can change a version that the document already lists. For example, the maintainer can move `latest` back to an earlier release, deprecate a release, or unpublish one. The install sees these changes when the window ends. Ranges prefer the version that `latest` points to. Until the window ends, a range can keep selecting the release that `latest` pointed to when the registry confirmed the document.
 
 For an authorized one-run bypass:
 
@@ -391,6 +480,52 @@ A required dependency fails if neither selection is available. Later engine chec
 Summaries include overrides that change a version. A rescued dependency shows `unresolved` in text and `from_version: null` in JSON.
 See [resolver overrides](/docs/packages/resolver#overrides-and-aliases).
 
+### `packageExtensions`
+
+```json
+{
+  "lpm": {
+    "packageExtensions": {
+      "broken-plugin@^1.0.0": {
+        "dependencies": {
+          "missing-helper": "^2.0.0"
+        },
+        "peerDependencies": {
+          "react": "^18.0.0 || ^19.0.0"
+        },
+        "peerDependenciesMeta": {
+          "react": {
+            "optional": true
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Use `packageExtensions` to add missing dependencies, optional dependencies, peer dependencies, or peer metadata to published packages without patching the package tarball.
+
+| Field | Type | Effect |
+| --- | --- | --- |
+| `dependencies` | Package-to-range object | Adds required dependencies to matching packages. |
+| `optionalDependencies` | Package-to-range object | Adds optional dependencies to matching packages. |
+| `peerDependencies` | Package-to-range object | Adds peer dependencies to matching packages. |
+| `peerDependenciesMeta` | Peer-to-object map | Sets `{ "optional": true }` or `{ "optional": false }` on peer dependencies. |
+
+Each key uses `<package>` or `<package>@<range>`. Scoped names such as `@scope/pkg@^1.0.0` work the same way.
+Keys cannot target `<root>`, use parent-child path syntax (`>`), or include surrounding whitespace.
+Unknown fields and `null` values fail installation. A package cannot appear in both `dependencies` and `optionalDependencies` inside the same extension rule.
+
+Extensions are additive. They do not overwrite or delete dependencies that the published package already declares.
+When multiple selectors match the same package version, LPM CLI merges their fields. Ranges inside `packageExtensions` support `catalog:` references.
+
+In a workspace, LPM CLI reads `packageExtensions` from `pnpm-workspace.yaml` and `package.json > lpm.packageExtensions`.
+Workspace root entries apply to every workspace member. A member entry with the same selector overrides the root entry.
+LPM CLI records a fingerprint of the effective `packageExtensions` in `lpm.lock`. Frozen installs fail if the manifest extensions change without updating the lockfile.
+
+If a project still has `pnpm.packageExtensions`, run [`lpm migrate`](/docs/packages/migrate) to translate those entries into `lpm.packageExtensions`.
+
 ### `patchedDependencies`
 
 ```json
@@ -406,15 +541,38 @@ See [resolver overrides](/docs/packages/resolver#overrides-and-aliases).
 }
 ```
 
-Each key uses an exact package version. `path` is relative to the manifest that declares it.
-[`lpm patch`](/docs/packages/patch) and [`lpm patch-commit`](/docs/packages/patch) create these entries.
+Each key can use an exact package version (`lodash@4.17.21`), a semver range (`lodash@^4.17.0`), or an unversioned package name (`lodash`, `@scope/pkg`). `path` is relative to the manifest that declares it.
+Exact keys take priority over semver ranges, and semver ranges take priority over unversioned keys. Two overlapping ranges that match the same installed version fail installation.
+[`lpm patch`](/docs/packages/patch), `lpm patch --range`, and [`lpm patch-commit`](/docs/packages/patch) create these entries.
 
 Patches apply after dependency linking and before lifecycle scripts.
-Installs check the patch checksum from `lpm.lock` and the selected package's source integrity. A mismatch stops installation.
+Installs check the patch checksum from `lpm.lock` and the selected package's source integrity (recorded in `originalIntegrity` for exact keys, and per-version in `lpm.lock` for range and unversioned keys). A mismatch stops installation.
 These checks do not detect an upstream republish until an install selects the changed source.
 
-Deliberately omitted dependencies retain their patch registrations. A registration absent from the dependency graph produces an error.
+Deliberately omitted dependencies retain their patch registrations. By default, a registration absent from the dependency graph produces an error.
 Patches cannot change dependency resolution or repair a peer conflict that prevents installation.
+
+### `allowUnusedPatches`
+
+```json
+{ "lpm": { "allowUnusedPatches": true } }
+```
+
+When `true`, patch registrations that match no installed package emit a warning instead of failing installation and appear in `unused_patches` in `--json` output.
+LPM CLI still checks unused patch paths and file checksums so tampered or unsafe patch paths fail closed.
+
+### `unsharedPackages`
+
+```json
+{ "lpm": { "unsharedPackages": ["my-generator", "@acme/*"] } }
+```
+
+Projects that install the same package share its files in the store. List a package here if a tool in your project writes into it. The project then gets its own copy, and other projects do not see the changes.
+
+An entry is a package name, or a name with a trailing `*`. An alias matches by its own name and by the name of its package.
+Members of a workspace share the copies, and use the list of the workspace root together with their own.
+
+LPM CLI already does this for some packages. See [Packages that tools write into](/docs/packages/content-addressable-store#packages-that-tools-write-into).
 
 ### `peerDependencyRules`
 
@@ -489,7 +647,7 @@ External absolute paths require a covering user `max-sandbox-write-roots` entry 
 Dangerous roots remain forbidden. Symlinks, junctions, and reparse points below an authorized root are rejected.
 The project root itself can be a symlink to its canonical directory.
 
-Entries inside the project's `.lpm` directory or the [LPM home](/docs/project-files#the-lpm-home), and entries above the project, are always rejected.
+Entries inside the project's `.lpm` directory or the [LPM home](/docs/project-files#the-lpm-home), entries that hold the LPM home, and entries above the project, are always rejected.
 The project's `.lpm` directory holds LPM CLI state, such as certificates, env sync state, and recovery backups.
 Its package directories, `.lpm/wrappers/` and `.lpm/hoisted/nested/`, are readable to scripts, and a script can write its own package's directory there without configuration.
 With `readProject: "narrow"`, those directories are also the only parts of `.lpm` that scripts can read.
@@ -608,12 +766,56 @@ A missing required runtime produces an error with a selection hint.
 
 LPM CLI also checks the root `engines.lpm` value against its own version.
 Other manager keys, including `npm`, `pnpm`, `yarn`, and `bun`, produce warnings and are not enforced.
-Use `lpm.json > runtime.bun` to select a managed Bun runtime.
+Use `lpm.json > runtime.bun` or `devEngines.runtime` to select a managed Bun runtime.
+
+### `packageManager`
+
+```json
+{ "packageManager": "lpm@0.91.0" }
+```
+
+Declares the expected package manager in Corepack `<name>@<version>[+<hash>]` format.
+LPM CLI checks `packageManager` on project-scoped package-manager and script commands. Account, network, cache, store, and recovery commands (`lpm config`, `lpm doctor`, `lpm migrate`, `lpm self-update`, `lpm login`, `lpm env`, `lpm tunnel`) are never blocked.
+
+When `packageManager` names another tool (such as `pnpm@9.15.0`) or a different LPM CLI version, LPM CLI warns by default (`pm-on-fail = "warn"`) and never executes foreign package managers.
+Set `pm-on-fail` to `"error"` or `"ignore"` in `LPM_PM_ON_FAIL`, `./lpm.toml`, workspace `lpm.toml`, or `~/.lpm/config.toml` to change this behavior.
+
+To enable opt-in Sigstore-verified auto-switching for exact stable `lpm@x.y.z` pins, set `pm-on-fail = "download"` globally (`lpm config set pm-on-fail download` or `LPM_PM_ON_FAIL=download`). Repository `lpm.toml` files cannot enable `"download"`. Auto-switching reuses the full `lpm self-update` verification chain (Sigstore attestation, `SHA256SUMS.txt` plus any optional `+sha256.<hex>` suffix, macOS `.app` codesign and notarization checks, Windows `lpm-sandbox-helper.exe`, and `--version` probing) into owner-only `~/.lpm/versions/<version>/`. Targets below the minimum security floor (`0.91.0`, active security posture controls, or managed policy `min-lpm-version`) are unconditionally refused. Downgrades below the running version are refused under a managed policy or `force-security-floor = true`, and otherwise require an explicit global `package-manager-downgrade` unlock grant.
+
+### `devEngines`
+
+```json
+{
+  "devEngines": {
+    "runtime": { "name": "node", "version": ">=22.0.0", "onFail": "error" },
+    "packageManager": [
+      { "name": "lpm", "version": ">=0.91.0" },
+      { "name": "pnpm", "version": "^9.0.0" }
+    ]
+  }
+}
+```
+
+`devEngines.runtime` selects or checks managed and system `node` and `bun` runtimes. See [Managed runtimes](/docs/dev/node-version-pinning#devenginesruntime).
+`devEngines.packageManager` checks that the running LPM CLI satisfies at least one entry in the object or array (`onFail` defaults to `"error"`, and repository `"download"` degrades safely to a warning unless machine-global `pm-on-fail = "download"` is enabled).
+When declared, `devEngines.packageManager` takes precedence over `packageManager`. An explicit `pm-on-fail` value (`ignore`, `warn`, `error`, or machine-global `download`) overrides mismatch handling across both fields, while an explicit manifest `onFail: "ignore"` remains silent. Auto-switching only applies to unambiguous exact stable `lpm@x.y.z` pins (never ranges, prereleases, or foreign package managers).
 
 ### `overrides` / `resolutions`
 
 These compatibility fields use the supported [override rules](#overrides).
 Root entries apply to workspace members, and same-field member values take priority.
+
+### `dependenciesMeta`
+
+```json
+{
+  "dependencies": { "@acme/ui": "workspace:*" },
+  "dependenciesMeta": { "@acme/ui": { "injected": true } }
+}
+```
+
+LPM CLI reads only the `injected` field. With `true`, the project installs that workspace dependency as an [injected copy](/docs/packages/workspaces#injected-copies). The key is the name under which the project declares the dependency.
+`"injected": false` does not remove a dependency from [`injectWorkspacePackages`](#injectworkspacepackages). LPM CLI ignores an entry of another shape.
 
 ### `scripts`, `bin`, `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`
 

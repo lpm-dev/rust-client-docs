@@ -121,8 +121,8 @@ lpm run lint test build --parallel
 lpm run lint test build --parallel --no-bail --stream
 ```
 
-With `--parallel`, independent tasks run in batches of up to one task per available processor. Each batch starts when the previous one finishes. Long-running watchers past the first batch therefore never start; run them as [`lpm dev`](/docs/dev/dev) services instead.
-By default, a failure prevents the next batch from starting. Already running tasks finish.
+With `--parallel`, each task that you name starts as soon as its prerequisites finish, so `lpm run dev:api dev:web dev:docs --parallel` starts all three watchers. Prerequisites that you do not name share the available processors, one task for each.
+By default, no task starts after a failure. Already running tasks finish.
 With `--no-bail`, independent tasks continue. Tasks whose prerequisites failed remain skipped.
 
 On Unix, Ctrl+C or SIGTERM stops the running scripts. LPM CLI forwards SIGTERM, which reaches only LPM CLI when it runs as a container's main process or under an IDE's stop button, to each script and its descendants. A terminal Ctrl+C already reaches the scripts, so LPM CLI doesn't send it again. Each script has 5 seconds to finish its cleanup before LPM CLI stops what remains. An interrupted run exits with `130` for SIGINT or `143` for SIGTERM.
@@ -193,6 +193,92 @@ Ignored paths do not affect Git-based selection.
 Test-only changes still select their package, but do not select its dependents through affected-package expansion.
 Project defaults also come from the matching keys under `lpm.toml`'s `[workspace]` table.
 
+### Refresh injected copies after a script
+
+```yaml title="pnpm-workspace.yaml"
+syncInjectedDepsAfterScripts:
+  - build
+```
+
+```json title="package.json at the workspace root"
+{
+  "lpm": { "syncInjectedDepsAfterScripts": ["build"] }
+}
+```
+
+When a listed script succeeds in a member, LPM CLI refreshes the [injected copies](/docs/packages/workspaces#injected-copies) of that member in the other projects of the workspace. Each of these projects then has the current files of the member, without an install.
+
+```bash
+lpm run build --filter @acme/ui
+```
+
+```text
+Refreshed the injected copy of @acme/ui in web
+```
+
+LPM CLI reads the list only at the workspace root. The value in the root `package.json` takes precedence over the value in `pnpm-workspace.yaml`.
+
+The refresh follows these runs of a listed script:
+
+- `lpm run <script>` and the `lpm <script>` shortcut in a member.
+- Workspace runs, with `--filter`, `--filter-prod`, `--all`, or `--affected`.
+- A listed task that runs because another task depends on it, through `dependsOn`.
+- Each `--watch` cycle in which the listed task succeeds.
+
+In a workspace run, LPM CLI refreshes the copies of a member before the tasks of the projects that depend on it start. This applies at any `--workspace-concurrency`. A listed task that succeeds refreshes the copies, even when a later task of the same run fails.
+
+The refresh links each project again from its own lockfile, offline. It repeats the last install of the project with the settings that the install recorded:
+
+- The store version and the linker.
+- The integrity and analysis policies.
+- Engine strictness and strict peer checks.
+- The script policy and the sandbox mode.
+
+LPM CLI makes new copies of the member whose script ran. Each other copy links from the store, if the store holds it. Otherwise, LPM CLI makes it from the current files of its folder. The refresh installs no other project and does not change `lpm.lock`. It runs none of the project's own lifecycle scripts. After the refresh, `lpm install` in that project stays up to date.
+
+LPM CLI refreshes only installed projects that copy the member. With `--json`, it prints no `Refreshed` lines.
+
+A listed script can run inside an install, for example as `lpm run build` in the `postinstall` script of a member. Then that install does the refresh. It copies the members that it installs itself. When `lpm install` or `lpm ci` ends, it refreshes the projects that it did not install. This includes the projects outside a filtered selection. The legacy v1 store makes no injected copies, so it refreshes nothing.
+
+The refresh never waits for another install. If LPM CLI cannot refresh a project, it skips the project. The warning gives the command that copies the member again:
+
+| Reason | Warning | Cause |
+| --- | --- | --- |
+| `links_member` | `` web links @acme/ui until its next install: run `lpm install` in <dir> to copy it `` | The lockfile of the project still links the member. For example, the publish directory of the member was not built at the last install. |
+| `lockfile_out_of_date` | `` web's lockfile doesn't match its package.json: run `lpm install` in <dir> to copy @acme/ui again `` | The lockfile of the project records another member differently from its manifest. |
+| `install_running` | `` another install holds web: run `lpm install` in <dir> once it finishes to copy @acme/ui again `` | Another install holds the install lock of the project, or recorded the project again during the refresh. |
+| `install_not_repeatable` | `web was installed with options a refresh can't repeat, such as leaving out its dev dependencies: install it again with the same options to copy @acme/ui again` | The last install used options that a refresh cannot repeat, such as `--prod`. An install record from another LPM CLI release can also cause this. |
+| `store_generation_unknown` | `` web's install doesn't say which store it used: run `lpm install` in <dir> to copy @acme/ui again `` | The install record of the project does not name its store version, and its `node_modules` does not show one store version. |
+
+With `--json`, the run report has an `injected_copies` object when the run refreshed or skipped a copy. It lists each refreshed copy. It also lists each skipped copy with its reason:
+
+```json
+{
+  "success": true,
+  "injected_copies": {
+    "refreshed": [{ "member": "@acme/ui", "project": "web" }],
+    "skipped": [{ "member": "@acme/ui", "project": "docs", "reason": "links_member" }]
+  }
+}
+```
+
+If a refresh fails after the tasks succeed, the run fails with the error code `injected_copy_refresh`. The terminal shows the error under `Injected copy refresh failed`. The message names the project and the command that copies the member again:
+
+```text
+`build` succeeded in @acme/ui, but refreshing its injected copy in web failed: <error>
+  hint        run `lpm install` in /path/to/apps/web
+```
+
+If a task of the run also failed, LPM CLI prints the refresh error, and the run ends with the result of the task.
+
+In a workspace run with `--no-bail`, LPM CLI prints each failed refresh, and the run continues:
+
+- The member counts as failed, so the tasks that depend on its tasks do not run.
+- The tasks of a project whose refresh failed are blocked.
+- The other members run.
+
+A `--watch` cycle prints a failed refresh, also when a task of that cycle failed.
+
 ## Environments and runtimes
 
 ```bash
@@ -209,6 +295,29 @@ Later files override earlier files. Safe inherited values take precedence over f
 Project secrets from [lpm env](/docs/dev/env) override file values.
 Configured files and symlinks must remain inside the project.
 
+### Tools that load `.env` files
+
+Many tools load `.env` files themselves, in an order that depends on their mode. Next.js, for example, reads `.env.production` for `next build`. Such a tool never replaces a variable that the environment already has.
+
+When you select no environment, LPM CLI finds these tools in the command. If a tool reads another value for a name than the one in `.env` or `.env.local`, LPM CLI does not set that name. The tool then uses the value from its own file.
+
+| Tool | Names that LPM CLI can leave to it |
+| --- | --- |
+| Next.js, Nuxt, Astro, Expo, Gatsby, Create React App, Vue CLI, SvelteKit, Parcel, Rsbuild, React Router, Remix, Waku, Wrangler, Nx | Every name in the files that the tool loads for its mode. |
+| Vite, Vitest, VitePress, vite-node | Names that start with `VITE_`, or with the `envPrefix` of the Vite configuration, and names that their values refer to as `$NAME`. If the configuration uses `loadEnv`, SvelteKit, or the Remix plugin, every name. Other names keep the value from `.env`, because the tool does not pass them on. |
+| Storybook | Names that start with `STORYBOOK_` or `VITE_`. |
+| `node --env-file`, `dotenv`, `dotenvx`, `env-cmd`, `dotenv-flow`, Bun | Names in the files that the command names or the tool loads. |
+
+LPM CLI also finds a tool behind `npx`, `cross-env`, `concurrently`, `npm-run-all`, `start-server-and-test`, `cd <folder> &&`, and other scripts of the package, together with the arguments that a script passes on. It reads the folder of the files from the arguments of the tool, and from `root` and `envDir` in a Vite configuration if they are plain strings.
+
+`.env.local` stays above a tool that reads only `.env`, such as Nuxt. If a command names its file, as `node --env-file=.env` does, that file decides.
+
+These values always reach the tool: values from your shell, project secrets, service variables, and `env.define` entries.
+If you select an environment with `--env`, `tasks.<name>.env`, or `env.<name>`, the LPM CLI file order applies to every tool.
+A command that starts none of these tools gets every value from `.env` and `.env.local`.
+
+One command line has one environment. In `node seed.js && next build`, `seed.js` also does not get the names that LPM CLI leaves to Next.js. If `seed.js` needs them, make it a separate script.
+
 LPM CLI strips inherited credentials and protected runtime variables before it starts project commands.
 Explicit project secrets remain available. Files, secrets, and schema defaults cannot inject protected runtime hooks such as `NODE_OPTIONS`.
 
@@ -217,7 +326,36 @@ The environment schema checks effective values and supplies configured defaults.
 
 Runtime selection uses the project's [runtime configuration](/docs/dev/use), including supported version files.
 Missing managed runtimes can download automatically. By default, the selected Node version must satisfy applicable `engines.node` requirements.
-The command does not install project dependencies. Use [lpm install](/docs/packages/install) first.
+
+## Verify dependencies before running
+
+Before running a script, LPM CLI checks whether `node_modules` matches the current `package.json` and `lpm.lock`. Configure the behavior with `package.json > lpm.verifyDepsBeforeRun`, `pnpm-workspace.yaml > verifyDepsBeforeRun`, `~/.lpm/config.toml > verify-deps-before-run`, or `LPM_VERIFY_DEPS_BEFORE_RUN`:
+
+```json title="package.json"
+{
+  "lpm": {
+    "verifyDepsBeforeRun": "error"
+  }
+}
+```
+
+| Mode | Behavior when dependencies are out of date |
+| --- | --- |
+| `off` (or `false`) | Skip freshness verification. |
+| `warn` | Print a warning and continue running the command. |
+| `error` | Stop with an error before running the command. |
+| `prompt` | Ask whether to run an install first (falls back to `warn` in non-interactive sessions). |
+| `install` | Automatically run an install before starting the command. |
+
+Precedence is `--no-verify-deps`, then `LPM_VERIFY_DEPS_BEFORE_RUN`, then project `package.json > lpm.verifyDepsBeforeRun`, then workspace root `package.json > lpm.verifyDepsBeforeRun`, then `pnpm-workspace.yaml > verifyDepsBeforeRun`, then `~/.lpm/config.toml > verify-deps-before-run`, then the built-in default.
+
+The built-in default is `install` for [`lpm dev`](/docs/dev/dev), `warn` for `lpm run`, [`lpm exec`](/docs/dev/exec), [`lpm test`](/docs/dev/test), and [`lpm bench`](/docs/dev/bench) in LPM CLI-managed projects, and `off` in repositories without LPM CLI install state.
+
+Automatic installs triggered by `install` or an accepted `prompt` run with dependency lifecycle scripts denied and root lifecycle scripts skipped. In CI environments with an existing lockfile, automatic installs preserve frozen-lockfile protection. Pass `--no-verify-deps` to skip the check for one invocation:
+
+```bash
+lpm run build --no-verify-deps
+```
 
 ## Cache task results
 
@@ -231,8 +369,8 @@ lpm run build --no-cache
 
 The cache key includes the command, arguments, input files, environment, Node and Bun versions, platform, and prerequisite identities.
 Neither the project's location nor the directory you run the command from affects it.
-An empty `inputs` list uses the default source and configuration patterns.
-Declare additional inputs if the build reads other files.
+Without `inputs`, the key covers every file of the package that Git does not ignore, and its `.env` files. See [default inputs](/docs/dev/task-runner#cache-key).
+Declare `inputs` to use fewer files, or files that Git ignores.
 
 By default, inherited variables also affect the key.
 `cacheEnv` selects those inherited names. An empty array excludes inherited values.
@@ -266,6 +404,8 @@ Task configuration changes update the graph and watch scope. Restart the session
 
 On macOS, [periodic metadata checks](/docs/dev/task-runner#watch-mode) recover missed change notifications.
 
+The first Ctrl+C or SIGTERM stops the running command and ends the session.
+
 Watch runs bypass the task cache.
 `--watch` cannot be combined with multiple requested task names, workspace selection, or `--json`.
 
@@ -288,6 +428,7 @@ With `--json`, child output and cache logs go to stderr. Stdout contains one res
 
 Each task includes `name`, `success`, `cached`, `skipped`, and `duration_ms`.
 Failures can also include `exit_code` and `phase`. Logs and skip reasons are not embedded in task entries.
+When the run refreshed or skipped an [injected copy](#refresh-injected-copies-after-a-script), the result also has `injected_copies`, with `refreshed` and `skipped` lists.
 
 The workspace package count includes members added through `^task` expansion.
 It excludes selected members without the requested task.
@@ -301,7 +442,7 @@ lpm run .build
 ```
 
 An unknown top-level command can select a script or task with the same name.
-Built-in commands take precedence. For example, [lpm test](/docs/dev/test) uses runner detection, while `lpm run test` selects the task.
+Built-in commands take precedence. For example, [lpm test](/docs/dev/test) uses runner detection, while `lpm run test` selects the task. In the same way, [lpm sessions](/docs/dev/sessions) shows running dev servers, and `lpm run sessions` runs a script named `sessions`.
 
 Use `lpm run` for task-runner flags. Arguments after a shorthand name go to the task itself.
 A shorthand reads the scripts and tasks of the current directory only. From a subdirectory, use `lpm run`, which finds the nearest project.
@@ -311,6 +452,18 @@ Path-like commands use the [source-file runner](/docs/dev/exec).
 A package script whose name starts with `.` is a hidden helper.
 Direct calls such as `lpm run .build` fail. Visible scripts and task dependencies can call it.
 Hidden scripts do not appear in script listings or missing-script suggestions.
+
+## Running server scripts in `lpm sessions`
+
+A script started with `lpm run` or a script shortcut can appear in [`lpm sessions`](/docs/dev/sessions). LPM CLI publishes it automatically when the script runs for more than 500 milliseconds and owns one local web port. Short-lived tasks, test scripts, hidden scripts, and CI runs are skipped.
+
+To disable session publishing for one run, set `LPM_NO_SESSION=1`:
+
+```bash
+LPM_NO_SESSION=1 lpm start
+```
+
+See [Script servers from `lpm run`](/docs/dev/sessions#script-servers-from-lpm-run) for port rules, deduplication, and `lpm tunnel` behavior.
 
 ## Troubleshooting
 
@@ -342,6 +495,7 @@ Hidden scripts do not appear in script listings or missing-script suggestions.
 | `--test-pattern <PATTERN>` | Treat matching changed paths as test-only. Repeatable |
 | `--no-cache` | Bypass task caching |
 | `--no-env-check` | Skip value checks and schema defaults |
+| `--no-verify-deps` | Skip dependency freshness verification before running |
 | `--watch` | Repeat a finite task graph after file changes |
 
 The [global flags](/docs/commands#global-flags) include `--json`.
@@ -349,6 +503,7 @@ The [global flags](/docs/commands#global-flags) include `--json`.
 ## See also
 
 - [lpm dev](/docs/dev/dev) — development servers and services
+- [lpm sessions](/docs/dev/sessions) — running dev and script servers and their previews
 - [lpm exec](/docs/dev/exec) — local executables and source files
 - [lpm test](/docs/dev/test) — test-runner detection
 - [Task runner](/docs/dev/task-runner) — task configuration and dependencies

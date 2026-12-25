@@ -57,6 +57,7 @@ An optional field does not necessarily accept `null`.
 | `name` | Display name for environment sync when `package.json` has no name. | Project directory name. |
 | `runtime` | Managed runtime selectors. | `{}`. |
 | `tools` | Managed tool version pins. | `{}`. |
+| `check` | Default TypeScript type-check engine settings. | Unset. |
 | `tasks` | Commands, dependencies, and task caching. | `{}`. |
 | `remoteCache` | Hosted task cache configuration. | Disabled. |
 | `services` | Development processes and readiness checks. | `{}`. |
@@ -105,26 +106,41 @@ Each local selector replaces the same root selector. Other runtimes inherit from
 ## `tools`
 
 ```json
-{ "tools": { "oxlint": "1.57.0", "biome": "2.4.8", "rolldown": "1.1.3" } }
+{ "tools": { "oxlint": "1.98.0", "oxfmt": "0.83.0", "rolldown": "1.5.1", "tsgo": "7.1.2" } }
 ```
 
 | Key | Consumer |
 | --- | --- |
 | `oxlint` | [`lpm lint`](/docs/dev/lint). |
-| `biome` | [`lpm fmt`](/docs/dev/fmt). |
+| `oxfmt` | [`lpm fmt`](/docs/dev/fmt). |
 | `rolldown` | [`lpm bundle`](/docs/dev/bundle). |
+| `tsgo` | [`lpm check --engine tsgo`](/docs/dev/check). |
 
 Other keys are ignored with a warning once per command.
-For [`lpm check`](/docs/dev/check), pin `typescript` in `devDependencies`.
-The `--engine tsgo` mode uses the version bundled with LPM CLI.
+If `tools.biome` is still present, LPM CLI warns you to rename it to `tools.oxfmt`.
+For the `tsc` engine of [`lpm check`](/docs/dev/check), pin `typescript` in `devDependencies`.
 
-Missing Oxlint and Biome versions download with upstream checksum checks.
-A Rolldown pin must match the bundled version or an approved [`lpm plugin update`](/docs/dev/plugin) version.
-Normal bundle runs do not check upstream.
+Missing Oxlint and Oxfmt versions download with upstream checksum checks.
+Rolldown and tsgo pins must match the bundled version or an approved [`lpm plugin update`](/docs/dev/plugin) version.
+Normal tool runs do not check upstream.
 
-For lint and format commands, workspace members inherit the root pin unless they provide their own.
+For lint, format, and check commands, workspace members inherit the root pin unless they provide their own.
 Invalid configuration stops the affected run.
 See [Built-in tools](/docs/dev/builtin-tools#checksum-verification).
+
+## `check`
+
+```json
+{ "check": { "engine": "tsgo" } }
+```
+
+| Field | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `engine` | `"tsc"` \| `"tsgo"` | Auto | Default compiler engine for [`lpm check`](/docs/dev/check). |
+
+An explicit `--engine` flag overrides `check.engine` for one run.
+Workspace members inherit the root `check.engine` setting unless their own `lpm.json` overrides it.
+When `check.engine` is omitted, LPM CLI uses `tsgo` if `package.json` requires `typescript >= 7` (unless a different local `typescript` version is installed) and `tsc` otherwise.
 
 ## `https`
 
@@ -670,16 +686,7 @@ lpm run deploy --env staging
 | `cacheEnv` | string[] | All inherited variables | Exact inherited variable names included in the cache key. `[]` selects none. |
 | `cachePortable` | boolean | `true` | Share cache entries with checkouts at other paths. Set `false` when outputs contain the absolute project path. |
 
-Default `inputs`:
-
-```json
-[
-  "src/**", "lib/**", "app/**", "pages/**", "components/**", "scripts/**", "bin/**",
-  "*.js", "*.cjs", "*.mjs", "*.ts", "*.tsx", "*.jsx",
-  "package.json", "lpm.json", "tsconfig.json", "tsconfig.*.json",
-  "*.config.js", "*.config.ts", "*.config.mjs"
-]
-```
+The default `inputs` are every file of the package that Git does not ignore, its `.env` files, and the files in source folders such as `src`. The outputs of tasks do not count. See [Task runner](/docs/dev/task-runner) for the complete rules.
 
 Patterns must be project-relative and cannot contain parent traversal.
 `*` matches one path component. `**` spans directories.
@@ -728,8 +735,10 @@ Successful runs can upload their declared outputs.
 | Field | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `false` | Enable hosted cache use. |
-| `team` | string | Token namespace | Organization slug. Requires a token scoped to that organization. |
-| `url` | string | Configured Registry plus `/v8` | Hosted cache endpoint. |
+| `provider` | `"lpm"`, `"vercel"`, or `"github"` | `"lpm"` | The service that holds the cache. `lpm` selects the LPM.dev Registry, or the server at `url`. `vercel` selects [Vercel Remote Cache](/docs/infra/remote-cache#vercel-remote-cache). `github` selects the [GitHub Actions cache](/docs/infra/remote-cache#github-actions-cache). |
+| `team` | string | Token namespace | Organization slug. Requires a token scoped to that organization. With `vercel`, the slug or the ID (`team_…`) of the Vercel team. Optional for a token scoped to one team. Not used with `github`. Setting it with `github` is an error. |
+| `url` | string | Configured Registry plus `/v8` | Hosted cache endpoint. Not used with `vercel` or `github`. Setting it with either provider is an error. |
+| `maxArtifactMib` | integer, 1–500 | `100` | The largest artifact, in MiB, that the `github` provider uploads or restores. Setting it with another provider is an error, because those cache servers set their own limits. |
 | `signature` | boolean | `false` | Require artifact signatures with `LPM_REMOTE_CACHE_SIGNATURE_KEY`. |
 | `readOnly` | boolean | `false` | Download artifacts without uploads. |
 | `env.include` | string[] | `[]` | Variable-name patterns permitted for uploads. |
@@ -737,11 +746,15 @@ Successful runs can upload their declared outputs.
 | `env.allowSecrets` | boolean | `false` | Explicit project permission for secret-looking variable names. |
 
 `LPM_REMOTE_CACHE` overrides `enabled`, including an explicit false value.
+`LPM_REMOTE_CACHE_PROVIDER` overrides `provider`.
 Nonblank `LPM_REMOTE_CACHE_URL` and `LPM_REMOTE_CACHE_TEAM` override their matching fields.
+With `vercel`, `TURBO_TEAMID`, `TURBO_TEAM`, and `VERCEL_ARTIFACTS_OWNER` also override `team` for their tokens.
 Read-only mode applies if either `readOnly` or `LPM_REMOTE_CACHE_READ_ONLY` is true.
 An environment false value cannot disable a project read-only requirement.
 
 Endpoints outside the configured Registry origin require `LPM_REMOTE_CACHE_TOKEN` and `LPM_REMOTE_CACHE_SIGNATURE_KEY`.
+Vercel Remote Cache uses a Vercel token instead, from `TURBO_TOKEN`, `VERCEL_ARTIFACTS_TOKEN`, or [`lpm login --vercel`](/docs/infra/login#store-a-vercel-token). See [Vercel credentials](/docs/infra/remote-cache#vercel-credentials).
+The GitHub Actions cache uses the credentials of the job, which a step such as setup-lpm exports. See [Give LPM CLI the cache credentials](/docs/infra/remote-cache#give-lpm-cli-the-cache-credentials).
 Invalid artifact signatures produce cache misses.
 Secret-looking environment names prevent uploads by default. Local caching remains available.
 See [Remote task cache](/docs/infra/remote-cache) for setup and the full upload policy.
@@ -822,15 +835,16 @@ Loopback HTTP URLs are supported for local registries.
 | Field | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `name` | string | Manifest name | npm package name. Required as an override for an `@lpm.dev/*` manifest name. |
-| `access` | string | `public` | `public` or `restricted`. npm provenance requires public access. |
-| `tag` | string | `latest` | Distribution tag. Prereleases require an explicit tag. |
-| `registry` | string | `https://registry.npmjs.org` | npm-compatible endpoint. |
+| `access` | string | `publishConfig.access`, then the choice of the registry | `public` or `restricted`. npm provenance requires public access. |
+| `tag` | string | `publishConfig.tag`, then `latest` | Distribution tag. Prereleases require an explicit tag. |
+| `registry` | string | `publishConfig`, then `https://registry.npmjs.org` | npm-compatible endpoint. |
 | `otpRequired` | boolean | `false` | Request an OTP before the first publish attempt. |
 
 GitHub and GitLab names fall back to `publish.npm.name`, then the manifest name.
-Their access values fall back to `publish.npm.access`, then `public`.
+Their access values fall back to `publish.npm.access`. Without either, the registry decides.
 Custom npm-compatible targets use the npm name and access defaults.
-All npm-compatible targets use `publish.npm.tag`.
+All npm-compatible targets use the npm tag.
+See [Use `publishConfig` from `package.json`](/docs/packages/publish#use-publishconfig-from-packagejson).
 For prereleases, set an explicit tag such as `next`.
 
 Custom endpoints require an exact registry token saved by [`lpm login`](/docs/infra/login).
@@ -848,7 +862,7 @@ Custom endpoints require an exact registry token saved by [`lpm login`](/docs/in
 | Field | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `name` | string | npm name, then manifest name | GitLab package name. |
-| `access` | string | npm access, then `public` | `public` or `restricted`. |
+| `access` | string | npm access, then the choice of the registry | `public` or `restricted`. |
 | `projectId` | string | Required | GitLab project identifier. |
 | `registry` | string | `https://gitlab.com` | GitLab instance URL. |
 

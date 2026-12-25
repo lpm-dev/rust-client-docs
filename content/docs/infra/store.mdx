@@ -87,6 +87,8 @@ Fast verification requires a nonempty, regular `package.json` file. It examines 
 
 It rejects redirected store roots and package directories, including symbolic links and Windows junctions. It also rejects linked manifests.
 
+A store entry that links a [workspace member's folder](/docs/packages/workspaces#linked-members), or a [`link:` folder](/docs/packages/install#link-folders), is the exception. Its package directory is a link and holds no package files. Verification makes sure only that it is still a link. Otherwise, it reports `linked entry is not a link to its folder`.
+
 Normal dependency links inside a package layout remain supported. Fast verification does not parse manifests or rehash package bytes.
 
 ### Run a deep verification
@@ -109,6 +111,10 @@ Lockfile comparison requires installed project links that resolve to store entri
 
 If no applicable `lpm.lock` exists, LPM CLI skips the lockfile comparison. If an owning file is invalid or unreadable, verification fails.
 
+For the v2 store, deep verification also finds shared packages that a tool or an editor changed. It reports a package if one of its files is missing or differs from the store object. Files that something added to the package do not count. It skips packages whose files can change: packages that belong to [one project](/docs/packages/content-addressable-store#packages-that-tools-write-into), and packages that an approved install script built.
+
+To repair a changed package, run `lpm install --force` in a project that uses it.
+
 ### Refresh security caches
 
 ```bash
@@ -116,6 +122,12 @@ lpm store verify --fix
 ```
 
 `--fix` implies deep verification. It refreshes missing or stale `.lpm-security.json` files with atomic replacement.
+
+Each cache records the integrity of the tarball that its package came from. LPM CLI uses a cache only when that integrity matches the tarball of the package. Verification reports any other cache as `outdated security cache`. This includes a cache that an earlier LPM CLI release wrote.
+
+In the v2 and v3 stores, verification reads and refreshes the cache in the shared package object. It also analyzes the copy of each package in one dependency layout. If that analysis differs from the analysis of the object, verification reports `installed files differ from the store object`. `--fix` does not repair this. To repair it, run `lpm install`.
+
+A legacy v1 package without a valid integrity marker has no integrity to bind a cache to. Verification reports `no integrity to bind its security cache to`. `--fix` does not write a cache for this package. A reinstall repairs it.
 
 If a cache file is a symbolic link or hard link, replacement preserves the linked target. Redirected package directories fail verification before cache repair.
 
@@ -150,7 +162,7 @@ lpm cache prune --apply  # apply the removal plan
 
 ## Verification levels
 
-For v1 and v2, deep verification compares saved integrity markers with the applicable lockfile. It does not recalculate integrity from extracted package bytes.
+For v1 and v2, deep verification compares saved integrity markers with the applicable lockfile. It does not recalculate the integrity of v1 packages and v2 objects from their bytes. For v2, it compares linked package files with their objects.
 
 For v3, deep verification also rehashes stored file blobs. Oversized or unreadable source-integrity markers fail verification.
 
@@ -205,6 +217,7 @@ lpm store verify --deep --json
   "issues": [],
   "securityMismatches": 1,
   "securityReanalyzed": 0,
+  "linked_packages_compared": 30,
   "lockfile_comparison": {
     "status": "complete",
     "packages": 12,
@@ -244,9 +257,10 @@ lpm store verify --deep --json
 | `lockfile_comparison` | Object | Deep verification only: lockfile comparison status and coverage |
 | `securityMismatches` | Integer | Missing or stale security caches found by deep verification |
 | `securityReanalyzed` | Integer | Security caches that `--fix` refreshed successfully |
+| `linked_packages_compared` | Integer | v2 link entries whose files were compared with their store objects |
 | `cas` | Object | v3 file-store verification results |
 
-`securityMismatches` and `securityReanalyzed` appear only during deep verification. A security mismatch alone does not set `success` to `false`.
+`securityMismatches`, `securityReanalyzed`, and `linked_packages_compared` appear only during deep verification. A security mismatch alone does not set `success` to `false`.
 
 #### Lockfile comparison
 
@@ -352,7 +366,7 @@ After one second, a waiting command prints `Waiting for another lpm store operat
 
 | Flag | Applies to | Effect |
 | --- | --- | --- |
-| `--deep` | `verify` | Parses manifests, compares lockfile integrity, and rehashes v3 blobs |
+| `--deep` | `verify` | Parses manifests, compares lockfile integrity and linked v2 files, and rehashes v3 blobs |
 | `--fix` | `verify` | Refreshes missing or stale security caches and implies `--deep` |
 | `--json` | All actions | Prints the action result as JSON |
 

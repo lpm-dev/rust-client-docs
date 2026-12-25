@@ -61,7 +61,7 @@ These commands do not prompt. A preview never approves or applies a fix.
 
 ## Configuration
 
-There is no dedicated audit section in `lpm.json` or `package.json > lpm`. You can define an uncached task:
+Configure advisory ignore rules in `package.json > lpm.audit`. You can also define an uncached task in `lpm.json`:
 
 ```json title="lpm.json"
 {
@@ -117,6 +117,8 @@ LPM CLI sends names and versions outside `@lpm.dev/*` to [OSV.dev](https://osv.d
 
 For `@lpm.dev/*`, it requests exact version metadata from LPM.dev Registry. Local source analysis does not upload source code.
 
+LPM.dev Registry leaves a package out of a metadata batch when it does not show that package to you. LPM CLI then reads that package again on its own, without a cached copy. If LPM.dev Registry no longer shows the package, the audit fails and names it. It does not audit an old copy.
+
 OSV doesn't list `@lpm.dev/*` packages. An advisory on an npm package that one of them depends on is reported once, under that npm package.
 
 To plan a fix for an `@lpm.dev/*` dependency, `lpm audit fix` also requests its versions from LPM.dev Registry, and the versions of its flagged npm dependencies from the registry their `lpm.lock` entries name: public npm or LPM.dev Registry. It skips a dependency installed from any other registry, so the name isn't sent elsewhere.
@@ -154,6 +156,54 @@ Invalid flag combinations, and a `--fail-on` value that isn't a policy, produce 
 With regular or secret JSON output, `success: true` means the scan completed. Findings can still produce a nonzero exit status. Use the process status for CI.
 
 For individual capability selectors, see [lpm query](/docs/packages/query).
+
+## Ignoring advisories
+
+Suppress known vulnerabilities that do not apply to your project in `package.json > lpm.audit`:
+
+```json title="package.json"
+{
+  "lpm": {
+    "audit": {
+      "failOnExpiredIgnores": true,
+      "ignore": [
+        {
+          "id": "GHSA-xxxx-xxxx-xxxx",
+          "reason": "Only reachable in browser parser mode.",
+          "expires": "2027-06-01",
+          "packages": ["example-pkg@1.2.3"]
+        }
+      ]
+    }
+  }
+}
+```
+
+Each entry in `ignore` is an advisory ID string (`GHSA-*`, `CVE-*`, or another OSV advisory ID) or an object:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `id` | Yes | Advisory ID or alias to ignore. Matching ignores case. |
+| `reason` | No | Non-empty note explaining why the exception exists. |
+| `expires` | No | Expiry date (`YYYY-MM-DD`) or RFC 3339 timestamp. Expired rules never suppress findings. |
+| `packages` | No | Non-empty array of package names or exact `name@version` selectors. Omit to apply across all packages. |
+
+In a workspace, rules in the workspace root `package.json` apply to every workspace member. Root and member `failOnExpiredIgnores` values combine so either `true` value fails the audit when an active rule expires.
+
+Use these flags to override or enforce ignore hygiene in CI:
+
+```bash
+# Show every advisory and bypass all ignore rules
+lpm audit --no-ignores
+
+# Fail on expired rules, unused rules, or rules missing reason or expires
+lpm audit --strict-ignores
+
+# Fail if any vulnerability was suppressed by an ignore rule
+lpm audit --fail-on-ignored
+```
+
+[`lpm audit fix`](#fixing-vulnerabilities) respects active ignore rules when choosing upgrade targets and verifying results. If a project uses `pnpm.auditConfig`, [`lpm migrate`](/docs/packages/migrate) converts `ignoreGhsas` and `ignoreCves` into `package.json > lpm.audit.ignore`.
 
 ## Source capabilities
 
@@ -240,7 +290,9 @@ It keeps these resource limits:
 - The scan reads a package's own files first, then the dependencies it bundles, then its tests.
 - A sampled file counts toward the file limit. It does not count as a fully scanned file.
 - A file nested too deeply to parse within 64 MiB of stack, or to analyze within 256 MiB, is read with pattern checks only, and counts as unsupported syntax.
+- So is a file that makes the parser read more than twice its length again, with at least 64 KiB allowed. The parser reads part of a file again when it tries one reading of ambiguous syntax and then falls back to another. An example is TypeScript generic arrow functions nested in the default values of each other. Real code is read again less than once.
 - So is a file whose names would take more than 16 scope lookups per byte to bind and resolve, with at least 1,048,576 allowed per file, such as one that nests its references, `var` declarations or labelled jumps thousands of scopes or labels deep. Real code takes fewer than 2 per byte.
+- A file also counts as unsupported syntax when an expression in it sits directly inside more than 32 wrappers. A wrapper is a parenthesis, a sequence, or a TypeScript `as`, `satisfies`, `!`, or `<T>`. The pattern checks of such a file still skip comments and strings. But the checks that follow values through the code do not run on it. Real code wraps at most 5 deep.
 - The data-flow checks behind findings such as credential exfiltration get one step per byte of a file, and at least 65,536. A file that needs more keeps the findings already made and counts as unsupported syntax. Real code needs fewer than 100.
 
 A package that the install left out has no source to scan, and it doesn't make the audit incomplete:
@@ -498,6 +550,9 @@ For your own package before upload, [lpm publish](/docs/packages/publish) also c
 | `--level <LEVEL>` | Minimum severity for the regular report and failure decision. Values: `info`, `moderate`, `high`, `critical`. Aliases: `low`, `medium`. |
 | `--fail-on <POLICY>` | Finding policy for the selected scan. Values: `vuln`, `behavior`, `secrets`, `all`. |
 | `--query <SELECTOR>` | Restrict the regular audit to packages matching an [lpm query](/docs/packages/query#selectors) selector. Conflicts with `--secrets` and `--fix`. Fails closed if any package is undecided. |
+| `--no-ignores` | Bypass all `package.json > lpm.audit.ignore` rules for this run. Conflicts with `--secrets`, `--fix`, `--strict-ignores`, and `--fail-on-ignored`. |
+| `--strict-ignores` | Fail if any ignore rule is expired, unused, or missing a `reason` or `expires` date. Conflicts with `--secrets`, `--fix`, and `--no-ignores`. |
+| `--fail-on-ignored` | Fail if any vulnerability was suppressed by an ignore rule. Conflicts with `--secrets`, `--fix`, and `--no-ignores`. |
 | `--secrets` | Select the separate installed-package secret scan. |
 | `--fix` | Alias for `lpm audit fix`. Conflicts with scan options. |
 | `--dry-run` | With `--fix`, preview without file changes. |

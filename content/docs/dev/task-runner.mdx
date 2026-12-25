@@ -94,10 +94,21 @@ rejects invalid syntax, absolute paths, and parent traversal before it starts
 the task. Files in the project's `.lpm/` directory are never collected as
 outputs, even when a pattern matches them.
 
-Omitted or empty `inputs` uses default source and configuration patterns.
-These include `src`, `lib`, `app`, `pages`, `components`, `scripts`, `bin`, and common root JavaScript and TypeScript files.
-The defaults also include package and task configuration, TypeScript configuration, and common tool configuration filenames.
-They do not include `test`, `tests`, `public`, or `assets` directories. Declare those paths when they affect the result.
+Without `inputs`, or with an empty list, a task uses every file of its package that Git does not ignore. The default inputs also include:
+
+- `.env` files, which Git usually ignores
+- Files in `src`, `lib`, `app`, `pages`, `components`, `scripts`, and `bin`, and script files and `tsconfig*.json` in the package root, even if Git ignores them, because generated code is often there
+- Files that Git tracks although an ignore rule matches them
+
+The default inputs leave out `node_modules`, `.git`, `.lpm`, files such as `.DS_Store` and `*.tsbuildinfo`, and files that match the `outputs` of the task. They also leave out the `outputs` of other tasks, except in the source folders and script files above. A build therefore runs again when another task writes new code into `src`.
+
+If a task reads a file that Git ignores, such as `fixtures/generated.json`, declare `inputs`.
+
+At a workspace root, the default inputs include the files of the members. For a root task that reads only a few files, declare `inputs`, so that a change in a member does not run the task again.
+
+If the task reads files through a link that leads out of the package, LPM CLI includes up to 5,000 of them. With more, it warns and runs the task without the cache.
+
+If an input changes while the task runs, LPM CLI does not cache the result.
 
 `*` matches within one path component. `**` spans directories. Braces are literal characters, so use separate patterns for alternatives.
 The same patterns control watch inputs and output exclusions. Use `dist/**` to exclude a generated tree and its root directory from watch events.
@@ -108,20 +119,26 @@ The cache key is a SHA-256 hash of:
 
 - The `command` string
 - Each forwarded script argument, with length boundaries
-- The per-file SHA-256 of every file matching `inputs` globs
+- The per-file SHA-256 of every input file
 - The cache identities of transitive same-project task dependencies
 - The declared outputs of direct same-project task dependencies
 - The complete `lpm.json` file, including dependency edges and output globs
 - The inherited environment after credential and runtime-hook removal, or the variables selected by `cacheEnv`
 - All environment values loaded from project files, secrets, and schema defaults
+- The `.env` files of the package. With declared `inputs`, these are the ones in the package root and the ones that `inputs` match.
+- Other files that the tool of the command reads variables from, such as `../../.env` in `dotenv -e ../../.env`, or the files in the `envDir` of a Vite configuration, and a Vite configuration that `--config` names
+- The program that [`script-shell`](/docs/packages/npm-compatibility#script-execution) names
 - The Node and Bun versions that the task's `PATH` selects
 - The operating system, CPU architecture, and C library
 - The complete `package.json` contract, including scripts and resolution fields
 - Supported lockfiles in the project root
 - The workspace-root configuration and lockfiles during workspace task runs
 - The task identity of each reachable `^task` dependency
+- The version of the cache format
 
 A changed input produces a different cache key. A matching key permits reuse after the cached result passes validation.
+
+An LPM CLI release that stores entries in a new way changes the version of the cache format. After you upgrade to such a release, the first run of each task finds no local or remote entry, so the task runs and stores a new entry. LPM CLI 0.91.0 is such a release: it compresses task archives with zstd instead of gzip.
 
 Use `cacheEnv` to select inherited variables that affect a task:
 
@@ -228,7 +245,7 @@ With `LPM_HOME` set, the cache is under `$LPM_HOME/cache/tasks/`.
     meta.json       ← timing, command, key, output count
     stdout.log      ← captured stdout for replay
     stderr.log      ← captured stderr for replay
-    outputs.tar.gz  ← archived output files
+    outputs.tar.zst ← archived output files, compressed with zstd
 ```
 
 On hit:
@@ -269,13 +286,13 @@ To disable task caching persistently, remove `cache: true` from its configuratio
 
 ### Remote cache
 
-Remote caching shares task results across machines through the LPM.dev Registry. Enable it with `remoteCache.enabled` or `LPM_REMOTE_CACHE=1`. Each cached task requires both `cache: true` and declared `outputs`.
+Remote caching shares task results across machines through the LPM.dev Registry. With `remoteCache.provider: "vercel"`, it uses Vercel Remote Cache instead. In GitHub Actions, `remoteCache.provider: "github"` uses the GitHub Actions cache of the repository. Enable it with `remoteCache.enabled` or `LPM_REMOTE_CACHE=1`. Each cached task requires both `cache: true` and declared `outputs`.
 
 LPM CLI checks the local cache first, then the remote cache. On a miss, it runs the task and caches successful results.
 
 Artifacts contain declared outputs, captured logs, and task metadata. LPM CLI validates downloads before restore and applies the current project's output globs.
 
-See [Remote task cache](/docs/infra/remote-cache) for setup, organization tokens, CI recipes, signing, upload policy, and storage limits.
+See [Remote task cache](/docs/infra/remote-cache) for setup, organization tokens, Vercel Remote Cache, the GitHub Actions cache, CI recipes, signing, upload policy, and storage limits.
 
 ### Manage
 
@@ -295,10 +312,10 @@ lpm run lint test check --parallel --stream --no-bail
 lpm run build --all --workspace-concurrency 2
 ```
 
-`--parallel` runs independent tasks in host-sized batches within each dependency level.
-The next level starts after the current level finishes. Output is buffered per task unless you pass `--stream` for prefixed live output.
+`--parallel` starts every task that you name as soon as its prerequisites finish. Prerequisites that you do not name share the available processors, one task for each.
+Output is buffered per task unless you pass `--stream` for prefixed live output.
 
-Without `--no-bail`, a failed task stops later batches. Already-started tasks finish before the CLI exits, including after worker preparation errors.
+Without `--no-bail`, no task starts after a failure. Already-started tasks finish before the CLI exits, including after worker preparation errors.
 With `--no-bail`, independent tasks continue. A failed prerequisite still blocks its dependents.
 
 Workspace concurrency limits active members. It is separate from parallel tasks within a member.

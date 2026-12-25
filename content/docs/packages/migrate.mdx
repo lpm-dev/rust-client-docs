@@ -111,7 +111,7 @@ For `bun.lockb`, the converter has a 30-second deadline, a 64 MiB output limit, 
 
 Conversion writes a version 12 staging `lpm.lock`.
 
-The default online [lpm install](/docs/packages/install) resolves the final package instances and writes the current version 13 TOML lockfile.
+The default online [lpm install](/docs/packages/install) resolves the final package instances and writes the current version 17 TOML lockfile.
 Run migration from the workspace root. A member-directory invocation fails before conversion or backups.
 
 `--rollback` from a member directory restores the workspace root's migration. If an earlier LPM CLI release left a backup in that member, rollback uses that backup instead.
@@ -146,6 +146,12 @@ Original patch files remain in place.
 The `pnpm` fields remain available. For copied patches, migration updates their pnpm paths to the new patch copies.
 See [Migrating from pnpm](/docs/guides/migrating-from-pnpm) for supported translations and conflicts.
 
+### Turborepo task configuration (`turbo.json`)
+
+When a project or workspace contains a `turbo.json` file, `lpm migrate` also converts supported task definitions into [`lpm.json`](/docs/reference/lpm-json) tasks alongside lockfile conversion. It reads both the root `turbo.json` and member `turbo.json` files in a workspace, preserves existing `lpm.json` fields, and records backups for rollback.
+
+LPM CLI translates `dependsOn`, `inputs`, `outputs`, `env`, `globalEnv`, `passThroughEnv`, `persistent`, and `cache` where `lpm.json` has an equivalent field. When a task uses Turborepo syntax that `lpm.json` does not support, such as negated `outputs` globs or unsupported input tokens, migration reports a warning and disables caching on that task so later runs cannot return stale cache hits. Preview these translations first with `lpm migrate --dry-run --json`.
+
 ### Registries the lockfile names
 
 A package from npm's registry or from LPM.dev Registry can come from any registry that your `.npmrc` routes it to.
@@ -179,7 +185,15 @@ In JSON output, `registry_changes` lists each of them: `from` is the URL the loc
 If an install resolves a package at the version that the source lockfile locked, the package must have the integrity that the lockfile recorded. Otherwise the install fails before LPM CLI downloads or links any package.
 When the registry gives no integrity, or only a weaker hash, LPM CLI verifies the download against the recorded integrity instead. The new `lpm.lock` still records the integrity the registry published, which its signatures cover.
 A dependency fetched from a tarball URL must match the integrity recorded for that URL before LPM CLI extracts it.
-This holds for every install until one writes a new `lpm.lock`: the install that `lpm migrate` runs, `lpm install` after `lpm migrate --no-install` or after a failed install, and each workspace member. In a workspace, an install that doesn't cover every member, or `lpm deploy`, waits until `lpm install` from the workspace root has checked them all.
+These checks apply until an install writes a new `lpm.lock`. If you used `--no-install` or the first install failed, the next [`lpm install`](/docs/packages/install) runs the same checks.
+
+In a workspace, run the first install from the root so LPM CLI can check every member. If [`lpm install --filter <EXPR>`](/docs/packages/install) skips the root or a member, it stops before any member runs an install script. Finish the full install before you use a filter or [`lpm deploy`](/docs/packages/workspaces#lpm-deploy).
+
+```bash
+lpm install --recursive
+```
+
+A folder inside a member can have its own `package.json` that the workspace does not declare, such as a publish directory. Its install waits only if the nearest `lpm.lock` above it that records the folder was written by `lpm migrate`. In that case, run `lpm install` from the workspace root, then install the folder again.
 A version fetched from a tarball URL and the same version from a registry stay two packages. A source lockfile that records two different integrities for one package version from the same source stops the migration.
 
 ### Registry configuration

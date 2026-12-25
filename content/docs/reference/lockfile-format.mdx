@@ -5,7 +5,7 @@ description: "Read the TOML lockfile fields, exact dependency targets, workspace
 
 `lpm.lock` records the exact dependency graph for a project or workspace. LPM CLI uses this file for repeatable installs.
 
-The current schema is **13**. It uses TOML only. Commit `lpm.lock` with the manifest changes that produced it.
+The current schema is **17**. It uses TOML only. Commit `lpm.lock` with the manifest changes that produced it.
 
 ```bash
 lpm install
@@ -39,7 +39,7 @@ Let [lpm install](/docs/packages/install) generate the file.
 ambient-peer-installs = ["react"]
 
 [metadata]
-lockfile-version = 13
+lockfile-version = 17
 resolved-with = "greedy-fusion"
 
 [importers."."]
@@ -75,7 +75,8 @@ source = "registry+https://registry.npmjs.org"
 | `root-resolutions` | Exact packages linked at the project root. |
 | `root-aliases` | Root dependency names that differ from canonical package names. |
 | `ambient-peer-installs` | Automatically installed peers exposed at the project root. |
-| `patches` | Patch paths, patch hashes, and original package integrity. |
+| `patches` | Patch paths, patch hashes, and per-version original package integrity. |
+| `runtimes` | Pinned Node.js and Bun versions and platform archive SHA-256 checksums. |
 | `catalogs` | Resolved catalog entries. |
 | `provenance` | Previously verified publication evidence. |
 
@@ -83,7 +84,7 @@ source = "registry+https://registry.npmjs.org"
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `lockfile-version` | Integer | File schema version. Current: `13`. |
+| `lockfile-version` | Integer | File schema version. Current: `17`. |
 | `resolved-with` | String, optional | Resolver name, such as `greedy-fusion` or `pubgrub`. |
 | `auto-isolated-peer-conflicts` | Boolean | `true` when peer conflicts caused automatic isolated linking. Omitted when false. |
 
@@ -140,6 +141,7 @@ Standalone files use `[[packages]]`. Workspace files use the same fields under `
 | `dependencies` | String array | Dependency-local names and selected versions or source IDs. |
 | `dependency-targets` | Table | Exact target instance for each dependency-local name. |
 | `alias-dependencies` | Array of string pairs | Local dependency name and canonical target name. |
+| `optional-dependencies` | String array | The dependency-local names that the package declares in `optionalDependencies`, sorted. In schema 15 and later, every entry with optional dependencies has this field. In schema 14, only the entries resolved since the file reached schema 14 have it. A schema 14 entry without it does not say which of its dependencies are optional. |
 | `peer-edges` | Table array | Resolved peer identities. |
 | `peer-targets` | Table | Exact target instance for each peer-local name. |
 | `os` | String array | Operating-system restrictions. |
@@ -177,6 +179,49 @@ See [lpm install](/docs/packages/install) for integrity policy.
 The `tarball` field is a URL hint for registry packages. A non-registry source with this field is invalid.
 URL hints remain subject to download safety checks; they do not replace source identity or integrity checks.
 
+### Workspace members
+
+An install links each workspace member to its folder, as [linked members](/docs/packages/workspaces#linked-members) describes. The lockfile records these links in two ways:
+
+- A member that the project declares has no package row. The importer of the project records the declared spec.
+- A member that a package in the graph reaches has a bare `directory+` row. For example, the member is a dependency or peer of a registry package. A bare row has no dependencies or peers.
+
+```toml title="Bare row of a linked member, selected by the apps/web importer"
+[workspace-packages."sha256:<row-digest>"]
+instance-id = "<64-character-instance-id>"
+name = "@acme/shared"
+version = "1.0.0"
+source = "directory+../../packages/shared"
+manifest-fingerprint = "sha256-<64-character-digest>"
+```
+
+The row has `instance-id`, `name`, `version`, `source`, and `manifest-fingerprint`. It can also have `os`, `cpu`, `libc`, `node-engine`, and `optional`. The path in `source` is relative to the folder of the importer that selects the row.
+
+The fingerprint of a bare row covers only the fields that a project which links the folder uses: `name`, `version`, `engines.node`, `os`, `cpu`, `libc`, and `bin`. A change to the member's own dependencies leaves the row current. The member's own importer records those dependencies.
+
+A member that the project installs as an [injected copy](/docs/packages/workspaces#injected-copies) has a full `directory+` row. The row records the dependencies and peers of the copy. Its `manifest-fingerprint` also covers the dependency and peer declarations of the member.
+
+Any other member row that records dependencies or peers comes from an earlier LPM CLI, which installed members as copies. See [linked workspace members](/docs/packages/install#linked-workspace-members) for how an install handles it.
+
+### `link:` folders
+
+A `link:` dependency links the folder itself, as [`link:` folders](/docs/packages/install#link-folders) describes. Its row is bare in every store version. It has the same fields as the bare row of a linked member, and no dependencies or peers.
+
+```toml title="Bare row of a link: folder"
+[[packages]]
+instance-id = "<64-character-instance-id>"
+name = "tool"
+version = "1.2.0"
+source = "link+../tool"
+manifest-fingerprint = "sha256-<64-character-digest>"
+```
+
+The fingerprint covers the same fields as the fingerprint of a linked member. A change to the folder's own dependencies leaves the row current.
+
+A folder without a `package.json` has a row with the dependency name and version `0.0.0`. The fingerprint changes when the folder gets a `package.json`, or loses it.
+
+A `link:` row that records dependencies or peers comes from an earlier LPM CLI, which installed `link:` folders as copies.
+
 ### Dependency and peer targets
 
 ```toml title="Package row excerpt"
@@ -192,6 +237,8 @@ target-name = "react"
 target-version = "19.0.0"
 # Optional source identity:
 # target-wrapper-id = "<source-id>"
+# When the consumer declares the peer optional:
+# optional = true
 
 [packages.peer-targets]
 react = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -206,10 +253,14 @@ Each target must exist in the same standalone graph or importer selection.
 Packages can share a name, version, and archive but need different instances because their dependency or peer targets differ.
 Missing, ambiguous, or inconsistent targets fail validation.
 
+`optional = true` marks a peer edge that the consumer declares optional in `peerDependenciesMeta`. Such an edge does not make its provider required. With `--omit=optional`, LPM CLI leaves out an optional dependency that only optional peer edges reach. It also removes those edges. Entries from an older LPM CLI do not record the flag. Their peer edges count as required until LPM CLI resolves them again. See [Schema upgrades and recovery](#schema-upgrades-and-recovery).
+
 ### Platform and engine checks
 
 LPM CLI applies `os`, `cpu`, and `libc` restrictions again when it reuses the lockfile.
 It skips incompatible optional packages. Incompatible required packages fail the install.
+
+In a file at schema 14 or later, each Linux native row records the `libc` restriction that the registry gives. For older files, see [Schema 13 lockfiles](#schema-13-lockfiles).
 
 Dependency Node.js requirements are checked against the effective runtime and `engine-strict` setting.
 See [npm compatibility](/docs/packages/npm-compatibility).
@@ -220,7 +271,7 @@ Each root selection contains these fields:
 
 | Field | Meaning |
 | --- | --- |
-| `instance-id` | Exact selected graph instance. Required in schema 13. |
+| `instance-id` | Exact selected graph instance. Required in schema 13 and later. |
 | `package` | Canonical package name. |
 | `version` | Exact selected version. |
 | `source` | Source identity, when present. |
@@ -240,13 +291,15 @@ The corresponding package rows and exact root selections remain necessary.
 
 ## `[workspace-packages]`
 
-Workspace files share package rows across importers. Each row key is `sha256:<digest>` and binds the row contents, including exact edge targets.
+Workspace files share package rows across importers. In schema 17, each row key is `<name>@<version>#<32-hex>` and binds the row contents, including exact edge targets. Older workspace schemas (13 through 16) used `sha256:<digest>` keys.
 
 ```toml title="Workspace lpm.lock excerpt"
 [importers."packages/web"]
-locked-packages = ["sha256:<row-digest>"]
+locked-packages = [
+  "react@19.0.0#<32-hex-digest>",
+]
 
-[workspace-packages."sha256:<row-digest>"]
+[workspace-packages."react@19.0.0#<32-hex-digest>"]
 instance-id = "<64-character-instance-id>"
 name = "react"
 version = "19.0.0"
@@ -265,11 +318,32 @@ Validation rejects unsafe importer paths, duplicate selections, missing rows, un
 path = "patches/left-pad@1.3.0.patch"
 sha256 = "sha256-<patch-digest>"
 original-integrity = "sha512-..."
+
+[patches."chalk@^5.0.0"]
+path = "patches/chalk-9f2a1b4c.patch"
+sha256 = "sha256-<patch-digest>"
+
+[patches."chalk@^5.0.0".applied."5.3.0"]
+original-integrity = "sha512-..."
 ```
 
-The key identifies the exact package version. `path` is relative to the project root.
-`sha256` binds the patch bytes; `original-integrity` binds the original package archive.
-An install fails if either binding does not match. See [lpm patch](/docs/packages/patch).
+Exact keys record `original-integrity` directly. Range and unversioned keys record per-version `original-integrity` under `applied."<version>"`.
+`path` is relative to the project root, and `sha256` binds the patch bytes.
+Frozen and offline installs check both the patch digest and every matched version's locked `applied` baseline integrity. See [lpm patch](/docs/packages/patch).
+
+## `[runtimes]`
+
+```toml
+[runtimes.node]
+version = "22.14.0"
+
+[runtimes.node.checksums]
+"node-v22.14.0-darwin-arm64.tar.gz" = "sha256-..."
+"node-v22.14.0-linux-x64.tar.xz" = "sha256-..."
+```
+
+Records the resolved managed Node.js or Bun version and verified archive SHA-256 digests keyed by upstream asset filename.
+Runtime resolution checks installed sidecars and fresh downloads against these locked checksums and fails closed on mismatch or missing metadata. See [Managed runtimes](/docs/dev/node-version-pinning).
 
 ## `[catalogs]`
 
@@ -335,9 +409,30 @@ Review source changes, integrity changes, new dependencies, and publication evid
 ## Schema upgrades and recovery
 
 `lockfile-version` identifies the file schema, rather than the CLI release. Older clients reject unsupported newer schemas.
-Frozen and offline installs require the current exact-instance graph.
+LPM CLI 0.90.0 and earlier releases reject schemas 14 through 17. Before you commit a file at schema 14 or later, update LPM CLI in every place that reads the lockfile. This includes each machine and each CI job.
 
-For an older file, run an online install before CI or offline use:
+Schema 15 and later record which peer edges and which dependencies of each entry are optional. Older files do not record this for every entry. So when an install rewrites a schema 13 or 14 file that has dependency or peer edges, it writes schema 14 at most. The file stays at schema 14 until LPM CLI resolves again the packages that declare these edges.
+
+In a schema 14 file, only the entries that LPM CLI resolved again mark their optional edges. So a frozen install sets up the same packages as the install that wrote the file. The other entries keep the earlier meaning:
+
+- Their peer edges count as required.
+- If such an entry is optional but a required edge keeps it, the entry keeps all of its dependencies.
+
+These installs record the missing flags:
+
+- An install after a dependency change that resolves the graph again records every edge.
+- `lpm install --force` records every edge.
+- `lpm install <pkg>` can add a package and keep the other entries. It then reads the optional peer edges and the optional dependencies of each kept entry from the manifest of that entry.
+
+In a workspace, the file moves to schema 17 when no importer keeps entries with dependency or peer edges from the older file. Until then, each project keeps the entries that it was resolved with. An install of another project can record the optional dependencies of a shared package. A project that LPM CLI did not resolve again still uses the older entry. With `--omit=optional`, that project can still install those optional dependencies.
+
+A file without dependency or peer edges, or a file at schema 15 or 16, moves to schema 17 the next time an online install writes it. In a workspace, this move changes the key of every `[workspace-packages]` row one time. So the first commit after the update can have a large diff.
+
+If the `libc` restriction of a Linux native row is still unconfirmed, a resolution writes schema 13. Schema 13 records no optional edges either. So a frozen or offline install of this file with `--omit=optional` can keep optional packages that the install that wrote it left out. When the registry confirms the row, the file moves to schema 14. The next resolution, such as `lpm install --force`, then records the edges.
+
+Frozen and offline installs require schema 13 or later. Schema 13 is the first schema that records the exact-instance graph. These installs accept a schema 13 file and do not rewrite it. See [Schema 13 lockfiles](#schema-13-lockfiles).
+
+For a file older than schema 13, run an online install before CI or offline use:
 
 ```bash
 lpm install --no-frozen-lockfile
@@ -353,6 +448,83 @@ Review and commit the result. If a merge produces an invalid file, restore a val
 Do not repair hashes or exact targets by hand. [lpm doctor](/docs/infra/doctor) reports lockfile problems.
 
 See [lpm migrate](/docs/packages/migrate#converted-files-and-installation) for staging and rollback behavior.
+
+### Schema 13 lockfiles
+
+In some installs, LPM CLI 0.90.0 locked a Linux native build from the abbreviated package metadata of npm. This short form of the metadata has no `libc` field. The row then has no `libc` restriction, so the package installs on glibc hosts and on musl hosts. A glibc host can then get the musl build next to the glibc build, or the reverse. A file at schema 14 or later has no such rows.
+
+LPM CLI repairs older files automatically. Before a command uses a lockfile older than schema 14, LPM CLI looks up each row that can lack its `libc` restriction. A row can lack it when all of these are true:
+
+- The row comes from `registry.npmjs.org`.
+- The row restricts `os` or `cpu`.
+- The row can install on Linux.
+- The row records no `libc`.
+
+LPM CLI never looks up an `@lpm.dev` package on npm. For each row, LPM CLI reads the registry metadata of the locked version. It accepts the answer only when the integrity in the metadata matches the integrity in the row.
+
+The lookup runs in every command that installs from `lpm.lock`. These commands include:
+
+- [lpm install](/docs/packages/install)
+- [lpm ci](/docs/packages/install#frozen-lockfile-and-ci)
+- [lpm add](/docs/packages/add)
+- [lpm upgrade](/docs/packages/upgrade)
+- [lpm tidy](/docs/packages/tidy)
+- [lpm audit fix](/docs/packages/audit#fixing-vulnerabilities)
+- [lpm deploy](/docs/packages/workspaces#lpm-deploy)
+
+[lpm fetch](/docs/packages/fetch) also runs the lookup. It saves the answers for the offline install that comes after it.
+
+| Command | Result |
+| --- | --- |
+| Online install | Fills in the recovered `libc` values. Writes the lockfile at schema 14 or later when the registry confirms every row. |
+| Frozen install (`lpm ci`, `--frozen-lockfile`, or the automatic frozen mode in CI) | Uses the recovered values in memory. `lpm.lock` stays at schema 13. |
+| Offline install (`--offline`) | Uses only the [saved answers](#saved-libc-answers) and sends no request. |
+| `lpm fetch` | [Saves](#saved-libc-answers) the recovered values for the offline install that comes next. Stores every build that the unchanged rows can select. Never writes `lpm.lock`. |
+
+If LPM CLI cannot confirm a row, the lockfile stays at schema 13, and the next install asks again. For example, LPM CLI cannot confirm a row in these cases:
+
+- LPM CLI cannot connect to the registry.
+- The registry metadata describes a different tarball than the one that the row locks.
+- `.npmrc` now routes the package to a different registry.
+
+Commands that change `lpm.lock` but do not install, such as [lpm uninstall](/docs/packages/uninstall), also keep schema 13.
+
+The command reports what it found:
+
+```text
+› Recovered the libc restriction of 1 Linux native package in lpm.lock
+! Couldn't confirm the libc restriction of 1 Linux native package in lpm.lock from the registry. Unless this install resolves them again, they may install for both glibc and musl, and a later install retries.
+! No cached libc restriction for 1 Linux native package in lpm.lock. Offline, they may install for both glibc and musl; an online install confirms them.
+```
+
+An offline install prints the last warning when it has no saved answer for a row. `lpm fetch` reports the same cases with different messages, because it leaves `lpm.lock` to the next install. With `--json`, the command reports the counts in [`lockfile_libc`](/docs/packages/install#recovered-libc-restrictions) and the warnings in `warnings`.
+
+Some commands read the installed tree, such as [lpm licenses](/docs/packages/licenses), [lpm sbom](/docs/packages/sbom), and [lpm audit](/docs/packages/audit). A frozen install can leave out an optional Linux native row of a schema 13 file. If such a row is not installed, these commands treat it as skipped for this platform.
+
+To stop these lookups in frozen and offline jobs, run an online install one time. Then commit the file that it writes, at schema 14 or later:
+
+```bash
+lpm install
+git add lpm.lock
+```
+
+For a workspace, run `lpm install --recursive` from the root.
+
+#### Saved libc answers
+
+An answer describes the tarball that a row locks, and that tarball never changes. So LPM CLI saves the answers in `~/.lpm/cache/metadata/libc-answers/answers-v1.json`. If `LPM_HOME` is set, the file is `$LPM_HOME/cache/metadata/libc-answers/answers-v1.json`. All projects of your user share the file. Later commands use a saved answer and do not ask again. Offline installs use only the saved answers.
+
+Each answer records the registry, the package version, the locked integrity, and the `libc` value from the registry. An empty value means that the version has no `libc` restriction.
+
+LPM CLI saves an answer only when all of these are true:
+
+- The row names its registry and its integrity.
+- `.npmrc` sets no certificate options, such as `ca`, `cafile`, `strict-ssl=false`, or a client certificate.
+- The registry that sent the answer uses HTTPS, or HTTP on a loopback address. This is the registry that the package routes to. It can be different from the registry that the row names.
+
+Other answers apply only to the current command.
+
+The file holds about 3 MiB of answers. When the file is full, LPM CLI removes the oldest answers first. LPM CLI makes the directory of the file owner-only. If a different user owns the file, or other users can access it, LPM CLI ignores the file. On Windows, LPM CLI saves no answers. Each command asks the registry again, and offline installs have no answers. [lpm cache clean metadata](/docs/packages/cache#clear-a-cache) deletes the saved answers.
 
 ## See also
 

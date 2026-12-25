@@ -1,9 +1,9 @@
 ---
 title: lpm verify
-description: Run read-only install freshness, typecheck, lint, and test checks in one command.
+description: Run read-only install freshness, workspace governance, typecheck, lint, and test checks in one command.
 ---
 
-Run read-only dependency freshness, typecheck, lint, and test stages in one command.
+Run read-only dependency freshness, workspace governance, typecheck, lint, and test stages in one command.
 
 ```bash
 lpm verify [--affected[=<REF>]] [--base <REF>] [--filter <EXPR>] [--no-cache] [--json]
@@ -45,14 +45,15 @@ lpm verify --no-cache
 
 ## How stages run
 
-`lpm verify` runs four stages in order and stops after `install_freshness` if dependencies are out of date.
+`lpm verify` runs up to five stages in order. It stops after `install_freshness` if dependencies are out of date, and stops after `workspace_governance` if governance checks fail.
 
 1. `install_freshness`: LPM CLI reads `lpm.toml`, checks for unfinished install recovery state, checks `lpm.lock` fixed-point consistency, and makes sure that installed `node_modules` match `package.json` and `lpm.lock`. This stage never writes to `node_modules` or `lpm.lock`.
-2. `typecheck`: LPM CLI runs the `typecheck` script or `lpm.json` task for each selected package. If a package has no `typecheck` task, LPM CLI falls back to `check`.
-3. `lint`: LPM CLI runs the `lint` script or `lpm.json` task for each selected package.
-4. `test`: LPM CLI runs the `test` script or `lpm.json` task for each selected package. LPM CLI skips the default npm placeholder test script.
+2. `workspace_governance`: When `lpm.toml` configures `[workspace.rules]` or `[[workspace.boundaries]]`, or when `--affected` compares against a baseline commit that configures them, LPM CLI runs [`lpm workspace check`](/docs/packages/workspaces#lpm-workspace-check). Under `--affected`, this stage passes `--against <base_ref>` automatically to detect weakened governance rules.
+3. `typecheck`: LPM CLI runs the `typecheck` script or `lpm.json` task for each selected package. If a package has no `typecheck` task, LPM CLI falls back to `check`.
+4. `lint`: LPM CLI runs the `lint` script or `lpm.json` task for each selected package.
+5. `test`: LPM CLI runs the `test` script or `lpm.json` task for each selected package. LPM CLI skips the default npm placeholder test script.
 
-If no selected package declares a task for a stage, LPM CLI marks that stage as `skipped`.
+If no selected package declares a task for a stage, LPM CLI marks that stage as `skipped`. If no workspace governance rules are configured in the workspace or baseline commit, LPM CLI omits the `workspace_governance` stage.
 
 ## Workspace behavior and `lpm.json`
 
@@ -62,6 +63,7 @@ If no selected package declares a task for a stage, LPM CLI marks that stage as 
 - Upstream `^task` dependencies run before the selected package. If a skipped upstream workspace package has no matching script, LPM CLI hashes its package source files into the downstream cache key.
 - In a workspace, `lpm verify` skips root scripts that delegate to the entire workspace (such as `lpm run --all`, `pnpm -r`, or `turbo run`) so workspace members do not run twice. Single-target root scripts still run.
 - `--affected` includes tracked changes against the base ref and non-ignored untracked files. When you pass both `--affected` and `--filter`, LPM CLI runs their intersection.
+- When sticky worktree focus is active through [`lpm workspace focus`](/docs/packages/workspaces#lpm-workspace-focus) or `LPM_FOCUS`, `lpm verify` scopes `typecheck`, `lint`, and `test` to the focused closure and reports `focus` in JSON output. `workspace_governance` still evaluates the whole workspace.
 - To prevent infinite loops, LPM CLI sets `LPM_VERIFY_ACTIVE` for child processes and stops if a child invokes `lpm verify` for the same project root.
 
 ## Compatibility with a project `verify` script

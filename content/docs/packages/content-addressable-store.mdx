@@ -53,6 +53,24 @@ However, projects that reuse one link entry share its writable package files. A 
 
 For lasting dependency changes, use [`lpm patch`](/docs/packages/patch). A patch gets a distinct entry and remains part of the project's installation contract.
 
+### Packages that tools write into
+
+Some tools write into installed packages. A project gets its own copy of these packages, so that the changes stay in the project:
+
+| Packages | Reason |
+| --- | --- |
+| `@prisma/client`, `@zenstackhq/runtime`, `@pothos/plugin-prisma`, `kysely-codegen`, `nexus-prisma` | A generator writes code into the package or beside it. |
+| Packages with a `patch-package` patch | `patch-package` changes files in the package. An edited patch applies to a fresh copy. |
+| `typescript` with `ts-patch` or `@effect/language-service` | The tool changes the compiler. |
+| Native addons, such as `better-sqlite3`, with `electron-builder`, `@electron/rebuild`, `electron-rebuild`, or `@electron-forge/cli` | The tool builds the addon again for Electron. |
+| Names in [`lpm.unsharedPackages`](/docs/reference/package-json-lpm#unsharedpackages) | You listed them. |
+
+Members of a workspace share the copies of the workspace.
+
+An install keeps what your tools wrote. To start from the original files, run `lpm install --force`, or delete `node_modules` and install again. A project that you move keeps its copies. A project that you copy gets new ones, so run your generators there.
+
+If a package is not in this table and a tool writes into it, add its name to `lpm.unsharedPackages`. Android build files that React Native tools write into packages are one example.
+
 | Filesystem | How writable files are created |
 | --- | --- |
 | macOS on APFS | Copy-on-write clones. |
@@ -74,6 +92,10 @@ project/node_modules/react
 ```
 
 The entry contains package-local dependency links. Project executable shims live in `node_modules/.bin`.
+
+A registry package can depend on a workspace member, or peer on it. Its entry then links to a second entry, whose package directory is a link to the member's folder. That entry holds no package files, so the package loads the current files of the member. See [linked members](/docs/packages/workspaces#linked-members).
+
+A [`link:` dependency](/docs/packages/install#link-folders) uses the same kind of entry. The project's `node_modules/<name>` leads through it to the folder itself.
 
 The default hoisted layout exposes root dependencies at the project root. It does not place every transitive dependency there.
 
@@ -113,13 +135,30 @@ LPM CLI does not select v3 automatically. The versions can coexist. [`lpm store 
 ```text
 ~/.lpm/store/v2/
 ├── objects/<integrity>/
+├── objects/.lpm-object-meta/<integrity>.json
 ├── links/<entry>/
 │   ├── node_modules/<package>/
 │   └── .lpm-link-meta.json
-└── compat/<entry>/
+├── compat/<entry>/
+└── link-staging/
 ```
 
 The metadata connects each link entry to its object and dependency targets. Compatibility caches support tools that need a project-local dependency layout on macOS.
+
+Each object that LPM CLI extracts from a tarball has a record in `objects/.lpm-object-meta/`. The record holds the integrity of the downloaded archive and the digests of the extracted files. The object directory holds the package files. When source analysis is on, it also holds the `.lpm-security.json` analysis cache.
+
+LPM CLI uses these file names for its own metadata:
+
+- `.integrity`
+- `.lpm-object-integrity`
+- `.lpm-tree-snapshot.json`
+- `.lpm-security.json`
+
+LPM CLI does not install a file or folder with one of these names at the package root. Letter case does not matter. Some file systems treat other spellings as the same name, such as `.lpm-ſecurity.json` on macOS. LPM CLI does not install those files either.
+
+Objects from local folders and from v1 store entries keep their metadata inside the object directory. Objects that earlier LPM CLI releases wrote also keep it there. LPM CLI still reads these objects. If an earlier release finds an object with a record, it extracts that package again in its own format.
+
+APFS and btrfs process link-entry writes one at a time. On these file systems, an install that resolves dependencies copies each downloaded package into `link-staging/` while resolution continues. Linking then moves the copy into its link entry, so it does not copy the package at that point. The install removes the copies that it did not use. The next install, or [`lpm cache prune --apply`](/docs/packages/cache#copies-left-by-interrupted-installs), removes copies that an interrupted install left behind.
 
 ### Experimental v3 layout
 
@@ -155,7 +194,7 @@ v3 validates source and tree records. It checks blob metadata and rehashes blobs
 
 These checks differ from `lpm install --strict-integrity`, which requires inline integrity for direct tarball URLs before first use.
 
-[`lpm store verify --deep`](/docs/infra/store#run-a-deep-verification) parses manifests, compares applicable integrity records, and rehashes v3 blobs. It does not rehash all expanded v1/v2 files.
+[`lpm store verify --deep`](/docs/infra/store#run-a-deep-verification) parses manifests, compares applicable integrity records, and rehashes v3 blobs. It also compares the files of v2 link entries with their objects. It does not rehash the objects themselves.
 
 Project links connect locked instances to their stored entries for integrity comparison. Unrelated entries with the same name and version are not interchangeable.
 

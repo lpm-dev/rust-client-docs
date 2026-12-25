@@ -76,6 +76,34 @@ For a new resolution, the default resolver prefers a compatible `latest` version
 It then considers other matching versions in descending version order, subject to install policy.
 The numerically highest release is not always the selected release.
 
+## Direct resolution mode (`highest` vs `lowest-direct`)
+
+By default, LPM CLI selects the highest eligible version for direct dependencies (`resolution-mode = "highest"`).
+Library authors can switch to `lowest-direct` to test against the lowest compatible versions their declared ranges allow:
+
+```bash
+lpm install --resolution-mode lowest-direct
+```
+
+In `lowest-direct` mode, direct semver ranges pick the lowest eligible version in ascending order, while transitive dependencies keep standard highest selection.
+Precedence: `--resolution-mode` → `LPM_RESOLUTION_MODE` → `package.json > lpm.resolutionMode` → `pnpm-workspace.yaml > resolutionMode` → `./lpm.toml` → workspace `lpm.toml` → `~/.lpm/config.toml` → `highest`.
+LPM CLI records the active resolution mode in `lpm.lock` so frozen installs catch mismatches.
+
+## Time-based resolution (`--before`)
+
+Pass `--before <ISO-8601>` or set `LPM_BEFORE` to restrict resolution and lockfile replay to versions published at or before a UTC timestamp:
+
+```bash
+lpm install --before 2026-01-01
+lpm ci --before 2026-01-01T12:00:00Z
+lpm upgrade --before 2026-01-01
+lpm resolve 'lodash@^4' --before 2026-01-01
+```
+
+Bare dates (`YYYY-MM-DD`) resolve to `00:00:00Z` on that UTC day. Timestamps must include an explicit timezone offset or `Z`.
+`--before` is enforced across direct and transitive dependencies and cannot be bypassed by `--allow-new` or `minimumReleaseAgeExclude`.
+When combined with `minimumReleaseAge`, LPM CLI applies the stricter cutoff.
+
 For ordinary transitive dependencies, a compatible version already selected by a manifest dependency can take precedence.
 Otherwise, reuse requires the selected version to match.
 Overrides can require a separate selection.
@@ -105,11 +133,58 @@ If a package publishes only prerelease versions, bare wildcards such as `*` can 
 Ranges can also combine semver expressions with dist-tags, such as `>=3.0.0 || insiders`.
 Otherwise, if you need a prerelease, use an explicit prerelease range or tag.
 
+### Commit order
+
+Greedy-fusion commits the metadata of each package as soon as the registry answers. To commit metadata is to select versions from it and add them to the graph.
+A slow answer holds back only the packages below it. It does not hold back every package requested after it.
+The order of the answers does not change the selected graph. The lockfile is the same as with commits in request order.
+
+Two policies keep request order. They judge the whole subtree of a direct dependency from the metadata already fetched:
+
+- A [minimum release age](/docs/packages/install#recently-published-packages) with the `strict` policy, which also checks transitive dependencies.
+- [`trust-policy = "no-downgrade"`](/docs/infra/config).
+
+If a resolution fails because of metadata that already arrived, LPM CLI resolves once more in request order from that metadata. It then reports the first failure that this order reaches.
+LPM CLI reports a failed request, an expired session, or a cancellation at once, without the second pass.
+
 ## Peer and optional dependencies
 
 The default resolver automatically installs missing required peers when `autoInstallPeers` is enabled.
 These packages can appear at the project root without an entry in `package.json`.
 Optional peers are not automatically installed. They can bind to a compatible version already present in the graph.
+
+A consumer is a package that declares the peer.
+The default resolver picks the version of an automatically installed peer in this order:
+
+1. A version that satisfies every consumer. The peers of that version, optional ones included, must accept the versions that the project depends on.
+2. If the range of an optional consumer rules out those versions, a version that satisfies the required consumers and works with the project's dependencies. The optional consumer gets a peer warning.
+3. Only when no version works with the project's dependencies, a version that satisfies every consumer.
+
+For example, the project declares `react@19.1.4`, and `react-dom` is a missing peer.
+LPM CLI installs `react-dom` at 19.1.4. It does not install a newer version that needs a newer React.
+
+Within each step, LPM CLI prefers a version that the workspace already uses:
+
+1. A version that the ranges of the workspace packages resolve to.
+2. In a recursive install, a version already resolved for another workspace package.
+3. Otherwise, the version that npm picks: `latest` if it fits, else the newest.
+
+When the workspace packages declare different ranges, LPM CLI prefers the version that most of the ranges accept, then `latest`, then the newest.
+
+A dependency can declare a peer on a package that the project depends on directly.
+If the project's version is outside the peer range, the dependency still uses the project's copy.
+LPM CLI does not install a second copy. pnpm and Bun do the same.
+This also applies to an `npm:` alias that the project declares under the name of the peer, if the alias names the same package.
+It does not apply to a package that the project gets only through a workspace dependency.
+The install reports the mismatch once as a peer issue. It does not switch to the isolated layout.
+`peerDependencyRules` apply to the mismatch. `--strict-peer-dependencies` fails on it, unless a rule allows it.
+
+In two cases, LPM CLI installs the peer instead:
+
+- An override sets the version of the peer, such as a `consumer>peer` override.
+- Your platform skips the project's copy, such as an optional dependency for another OS. A skipped copy provides nothing.
+
+An existing `lpm.lock` keeps the peer versions that it records until a fresh resolution, such as `lpm install --force`.
 
 | Setting | Precedence and default |
 | --- | --- |
@@ -187,6 +262,31 @@ An npm alias gives a dependency a local name:
 
 The alias follows the target package's registry route. The lockfile preserves the alias and its exact target for later installs.
 
+## Package extensions
+
+Use [`packageExtensions`](/docs/reference/package-json-lpm#packageextensions) when a published package omits a dependency or peer declaration from its own `package.json`.
+
+```json title="package.json"
+{
+  "lpm": {
+    "packageExtensions": {
+      "example-plugin@^2.0.0": {
+        "dependencies": {
+          "missing-helper": "^1.0.0"
+        },
+        "peerDependenciesMeta": {
+          "react": { "optional": true }
+        }
+      }
+    }
+  }
+}
+```
+
+LPM CLI merges matching extensions into package metadata before dependency resolution runs.
+Extensions only add missing entries. They do not replace ranges that the package already declares. Use `overrides` when you need to replace an existing dependency range.
+Changes to `packageExtensions` invalidate the lockfile fingerprint and require a fresh install before `lpm ci` passes.
+
 ## Policies that affect the result
 
 | Policy | Effect |
@@ -224,7 +324,7 @@ A metadata request that fails on the network, a credential, a rate limit, or LPM
 
 To change a locked selection, use [lpm upgrade](/docs/packages/upgrade) or update the applicable override, then review `lpm.lock`.
 Deleting the lockfile changes the scope of resolution to the whole project.
-Current lockfile version 13 is authoritative TOML.
+Current lockfile version 17 is authoritative TOML.
 
 ## Advanced diagnostics
 
@@ -236,6 +336,7 @@ These environment variables help compare resolver behavior during troubleshootin
 | `LPM_GREEDY_FUSION=0` | Keep greedy selection but disable fused metadata scheduling. |
 | `LPM_NPM_FANOUT=<N>` | Set the metadata concurrency limit. Defaults vary with install scheduling. |
 | `LPM_WALKER=stream` | Select streaming metadata traversal when the non-fused path runs. |
+| `LPM_RESOLVER_COMMIT_ORDER=request` | Commit metadata in request order, not as it arrives. The graph is the same. Resolution can be slower. |
 
 Higher metadata concurrency does not guarantee a faster install and can increase registry load.
 See [Environment variables](/docs/reference/env-vars#resolver-advanced) for diagnostic controls.
@@ -243,6 +344,7 @@ See [Environment variables](/docs/reference/env-vars#resolver-advanced) for diag
 ## See also
 
 - [lpm install](/docs/packages/install) — apply project resolution settings and install the graph.
+- [lpm dedupe](/docs/packages/dedupe) — collapse duplicate versions in `lpm.lock`.
 - [lpm resolve](/docs/packages/resolve) — inspect candidate packages without installing them.
 - [lpm graph](/docs/packages/graph) — inspect an existing project's dependencies.
 - [Lockfile](/docs/packages/lockfile) — retain exact selections across installs.

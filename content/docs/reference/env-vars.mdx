@@ -59,20 +59,30 @@ A selected provider failure stops the operation instead of trying another identi
 
 | Workflow | Token order | Required audience |
 | --- | --- | --- |
-| LPM.dev Registry exchange | `LPM_OIDC_TOKEN`, GitHub Actions runtime, `LPM_GITLAB_OIDC_TOKEN` | `https://lpm.dev` |
+| LPM.dev Registry publish and `lpm env pull --oidc` | `LPM_OIDC_TOKEN`, GitHub Actions runtime, `LPM_GITLAB_OIDC_TOKEN`, then, for `lpm env pull --oidc` only, a Vercel build's token | `https://lpm.dev` |
+| npm firewall checks and `lpm setup ci npmrc --oidc` | `LPM_OIDC_READ_TOKEN`, `LPM_OIDC_TOKEN`, GitHub Actions runtime, `LPM_GITLAB_OIDC_TOKEN`, then a Vercel build's token when `LPM_OIDC_READ_POLICY_ID` is set | `https://lpm.dev` |
+| Exchange after a refused package read | `LPM_OIDC_READ_TOKEN`, GitHub Actions runtime, then a Vercel build's token when `LPM_OIDC_READ_POLICY_ID` is set. Without `LPM_OIDC_READ_TOKEN`, no exchange while `LPM_OIDC_TOKEN` is set, or outside GitHub Actions while `LPM_GITLAB_OIDC_TOKEN` is set | `https://lpm.dev` |
 | npm Trusted Publishing | `NPM_ID_TOKEN`, GitHub Actions runtime | `npm:registry.npmjs.org` |
 | Generated Sigstore provenance | GitHub Actions runtime, `SIGSTORE_ID_TOKEN`, `LPM_GITLAB_OIDC_TOKEN` | `sigstore` |
 
 GitHub Actions supplies `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` with `permissions: id-token: write`.
 Both values must be nonblank. LPM CLI requests the audience for the selected workflow and preserves other endpoint query parameters.
 `LPM_OIDC_TOKEN` does not supply Sigstore provenance or npm Trusted Publishing.
+Publishing never uses a Vercel build's token.
+LPM.dev Registry exchanges each OIDC token once, and package reads and publishes share this rule. A refused package read never spends `LPM_OIDC_TOKEN`. So a job keeps that token for `lpm publish`. Give reads their own token as `LPM_OIDC_READ_TOKEN`. See [LPM.dev Registry packages](/docs/infra/authentication#lpmdev-registry-packages).
 
 | Variable | Behavior |
 | --- | --- |
 | `LPM_OIDC_POLICY_ID` | Policy UUID for [`lpm env pull --oidc`](/docs/dev/env). `--policy-id` takes precedence. The value must be a UUIDv4. Blank or invalid values fail. |
+| `LPM_OIDC_READ_TOKEN` | An OIDC token with the audience `https://lpm.dev` that a CI job gets for LPM.dev Registry reads only, such as a second GitLab `id_tokens` entry. LPM CLI 0.91.0 or later. Each read exchange uses it first: the npm firewall checks, the exchange after a refused package read, and `lpm setup ci npmrc --oidc`. Publishing and `lpm env pull --oidc` never use it. LPM CLI sends it only to `https://lpm.dev` itself. LPM CLI refuses a value that holds the same token as `LPM_OIDC_TOKEN` or `LPM_GITLAB_OIDC_TOKEN`. One LPM CLI command in a job can read with it. Blank values act as absent. See [GitLab.com CI](/docs/infra/authentication#gitlabcom-ci). |
+| `LPM_OIDC_READ_POLICY_ID` | ID of the read policy that the package reads of a Vercel build go through. lpm.dev shows it under **Settings → Tokens**. LPM CLI 0.91.0 or later. Blank values act as absent. Any other value must be a UUIDv4, or the exchange fails before LPM CLI sends anything. Only a Vercel build sends it. GitHub Actions and GitLab.com jobs do not need it. See [Vercel builds](/docs/infra/authentication#vercel-builds). |
+| `VERCEL_OIDC_TOKEN` | The OIDC token of a Vercel build. LPM CLI 0.91.0 or later asks Vercel to issue it again for the audience `https://lpm.dev`. LPM CLI sends the new token only to `https://lpm.dev` itself. Vercel sets the variable in the builds of projects that have OIDC federation on. |
+| `VERCEL_OIDC_TOKEN_FILE` | A file that holds the token of the Vercel build. A nonempty value takes precedence over `VERCEL_OIDC_TOKEN`. If the file cannot be read, is not a regular file, or is empty, the exchange stops. |
+| `VERCEL_TOKEN` | Vercel access token for the name and ID lookups of [`lpm env oidc allow --provider=vercel`](/docs/dev/env#vercel-builds), before the token that `lpm login --vercel` stored. Vercel Remote Cache reads `TURBO_TOKEN` instead. |
 | `LPM_VAULT_ID` | Project ID for `lpm env pull --oidc` only. A trimmed, nonblank value overrides `lpm.json > vault`. Blank values use the local field. |
 
 Other environment commands ignore `LPM_VAULT_ID`.
+`lpm run` and `lpm exec` remove `VERCEL_OIDC_TOKEN` and `VERCEL_OIDC_TOKEN_FILE` from the processes they start, as they do other inherited credentials.
 See [CI setup](/docs/guides/ci-cd-setup), [package publishing](/docs/guides/publishing-a-package), and [environment project identity](/docs/infra/secrets-vault#configure-a-project).
 
 ## npm publish and provenance
@@ -117,14 +127,21 @@ See [Files LPM CLI creates](/docs/project-files#the-lpm-home) for the layout.
 | Variable | Accepted values and precedence |
 | --- | --- |
 | `LPM_LINKER` | `hoisted` or `isolated`. CLI flag, nonempty environment value, project or owning workspace root value, user configuration, then automatic selection. Unknown selected values fail. Empty acts as absent. |
+| `LPM_BEFORE` | ISO-8601 date (`YYYY-MM-DD`) or RFC 3339 timestamp with explicit timezone. Restricts `install`, `ci`, `upgrade`, and `resolve` to versions published at or before the cutoff. `--before` takes precedence. Empty acts as absent. Malformed values fail. |
+| `LPM_RESOLUTION_MODE` | `highest` or `lowest-direct`. `--resolution-mode` takes precedence, then this variable, project `lpm.resolutionMode`, `pnpm-workspace.yaml > resolutionMode`, `lpm.toml`, user configuration, then `highest`. Empty acts as absent. Invalid values fail. |
+| `LPM_PM_ON_FAIL` | `ignore`, `warn`, `error`, or `download`. Overrides `./lpm.toml`, workspace `lpm.toml`, and `~/.lpm/config.toml` for `packageManager` and `devEngines.packageManager` checks. Empty acts as absent. Invalid values fail. Cannot be set from project `.env` files. |
 | `LPM_VERIFY_REGISTRY_SIGNATURES` | `1`, `true`, `yes`, `on` enable verification. `0`, `false`, `no`, `off` disable it. Invalid values use saved `signatures`, then false. |
 | `LPM_AUDIT_AFTER_INSTALL` | The same Boolean values. CLI flags win, then a valid environment value, saved `audit-after-install`, then false. Findings do not fail installation. |
+| `LPM_PREFER_OFFLINE` | `1`, `true`, `yes`, `on`, `enabled` reuse cached metadata up to 24 hours stale. `0`, `false`, `no`, `off`, `disabled` disable it. `--offline` and CLI `--prefer-offline` or `--no-prefer-offline` win, then this variable, then `lpm.toml`, then `~/.lpm/config.toml`. Invalid non-empty values fail. |
+| `LPM_VERIFY_DEPS_BEFORE_RUN` | `off`, `false`, `warn`, `error`, `prompt`, or `install`. `--no-verify-deps` wins, then this variable, then project or workspace configuration, then `~/.lpm/config.toml`, then the command default. Invalid non-empty values fail. |
 | `LPM_NPM_FIREWALL` | `off`, `monitor`, or `enforce`. `report` aliases `monitor`. Can tighten the user mode but cannot weaken it. Blank or invalid values fail. |
+| `LPM_NPM_FIREWALL_CACHE` | `off`, `0`, `false`, or `no` turns off the [saved `monitor` verdicts](/docs/guides/firewall#requests-and-caching) for one run. Other values keep them on. |
 | `LPM_SOCKET_FIREWALL` | `1`, `true`, `yes`, `on` turn the [Socket.dev firewall](/docs/guides/socket-firewall) on for one run; `0`, `false`, `no`, `off` turn it off. Overrides `socket.firewall`. Turning it off where the approved posture keeps it on needs a `socket-firewall-disable` unlock. Invalid values fail. |
 | `LPM_V2_OBJECT_INTEGRITY` | `source`, `sri`, `tarball`, or empty select source checks. `tree` and unknown nonempty values select expanded-file checks. Overrides saved `integrity`. |
 | `LPM_TRUST_RESTORED_STORE` | `1`, `true`, `yes`, or `on` reuses archive-restored store entries without content rehashing when paths, sizes, permissions, and whole-second modification times still match, even after archive extraction updates change times. Applies only under source integrity checks (never expanded-file `tree` checks or local-source entries), warns when enabled, and never overwrites strict digests for later runs. Other values keep full verification. |
 | `LPM_CONCURRENT_DOWNLOADS` | Integer from 1 to 256 for install and [`lpm fetch`](/docs/packages/fetch). Default 24. Invalid values warn and use the default. Whitespace is not trimmed. |
 | `LPM_WORKSPACE_CONCURRENCY` | Positive integer for recursive workspace installs. The CLI flag wins. Whitespace is trimmed. Invalid or zero values use automatic selection. |
+| `LPM_FOCUS` | Comma-separated workspace filter expressions that override `.lpm/focus.json` for one command. Scopes installs, runs, checks, tests, and verification to the focused workspace closure. See [`lpm workspace focus`](/docs/packages/workspaces#lpm-workspace-focus). |
 
 Signature, audit, Firewall, and integrity values accept whitespace and case variations.
 An explicit linker value disables automatic peer-conflict isolation.
@@ -191,16 +208,26 @@ See [Installation](/docs/installation).
 | Variable | Behavior |
 | --- | --- |
 | `LPM_REMOTE_CACHE` | Valid Boolean values override `remoteCache.enabled`. Invalid values use the file. |
+| `LPM_REMOTE_CACHE_PROVIDER` | `lpm`, `vercel`, or `github` overrides `remoteCache.provider`. A blank value uses the file. Any other value is an error, and tasks run without the remote cache. |
 | `LPM_REMOTE_CACHE_READ_ONLY` | A true environment value or true `remoteCache.readOnly` blocks uploads. False cannot cancel the file value. |
-| `LPM_REMOTE_CACHE_URL` | Nonblank endpoint override before the project URL and active registry. LPM CLI appends `/v8` unless already present. |
-| `LPM_REMOTE_CACHE_TOKEN` | Nonblank bearer token. Only same-origin cache endpoints can fall back to registry credentials. |
-| `LPM_REMOTE_CACHE_TEAM` | Nonblank organization slug before `remoteCache.team`. Without either value, the token selects the namespace. |
-| `LPM_REMOTE_CACHE_SIGNATURE_KEY` | Nonempty artifact-signing key. Required for `remoteCache.signature = true` and third-party cache origins. |
+| `LPM_REMOTE_CACHE_URL` | Nonblank endpoint override for the `lpm` provider, before the project URL and the active registry. LPM CLI appends `/v8` unless already present. The `vercel` and `github` providers ignore it. |
+| `LPM_REMOTE_CACHE_TOKEN` | Nonblank bearer token for the `lpm` provider. Only same-origin cache endpoints can fall back to registry credentials. LPM CLI never sends it to Vercel. |
+| `LPM_REMOTE_CACHE_TEAM` | Nonblank team, before `remoteCache.team` and the Vercel team variables. For the `lpm` provider, an organization slug. For the `vercel` provider, the slug or the ID of a Vercel team. Without a team, the token selects the namespace. |
+| `LPM_REMOTE_CACHE_SIGNATURE_KEY` | Nonempty artifact-signing key. Required for `remoteCache.signature = true`, and for third-party cache origins of the `lpm` provider. Optional with Vercel. |
+| `TURBO_TOKEN` | Vercel access token for the `vercel` provider, before `VERCEL_ARTIFACTS_TOKEN` and the token that `lpm login --vercel` stored. LPM CLI reads it only for that provider. |
+| `TURBO_TEAMID`, `TURBO_TEAM` | The Vercel team for `TURBO_TOKEN`, in that order, before `remoteCache.team`. LPM CLI always sends `TURBO_TEAMID` as a team ID. It sends a `TURBO_TEAM` value that starts with `team_` as a team ID, and any other value as a slug. |
+| `VERCEL_ARTIFACTS_TOKEN` | Vercel token for the `vercel` provider when `TURBO_TOKEN` is not set. Vercel sets it in its builds. |
+| `VERCEL_ARTIFACTS_OWNER` | The Vercel team ID for `VERCEL_ARTIFACTS_TOKEN`, before `remoteCache.team`. Vercel sets it in its builds. |
+| `ACTIONS_RUNTIME_TOKEN`, `ACTIONS_RESULTS_URL` | The token of the GitHub Actions job and the address of the cache service, for the `github` provider. The runner gives them only to JavaScript actions. setup-lpm with `remote-cache: github` exports them to later steps. LPM CLI sends the token only to that address, which must be the GitHub cache service over HTTPS. It does not pass the token to tasks. |
+| `ACTIONS_CACHE_MODE` | The `cache-mode` of the job, for the `github` provider. `read` skips uploads, `write-only` skips lookups, and `none` skips both. setup-lpm exports it. |
+| `GITHUB_EVENT_NAME`, `GITHUB_SERVER_URL` | Read by the `github` provider. A `merge_group` run does not upload. A server other than github.com or `*.ghe.com` is GitHub Enterprise Server, which the provider does not support. |
+| `LPM_VERCEL_API_URL` | An API that works like Vercel's, for the `vercel` provider and the lookups of `lpm env oidc allow --provider=vercel`, instead of `https://api.vercel.com`. HTTPS, or HTTP to a loopback address, without credentials, a query, or a fragment. It receives only a token from the environment, never the stored Vercel login. `lpm login --vercel` does not run while it is set. |
 
 Cache Booleans accept `1`, `true`, `yes`, `on`, `0`, `false`, `no`, and `off`, with whitespace and case variations.
 Endpoints require HTTPS or HTTP loopback. HTTPS redirects cannot downgrade to HTTP.
-Third-party cache origins require both an explicit token and a signing key.
-See [Remote task cache](/docs/infra/remote-cache).
+With the `lpm` provider, third-party cache origins require both an explicit token and a signing key.
+LPM CLI does not read `TURBO_API`.
+See [Remote task cache](/docs/infra/remote-cache), [Vercel Remote Cache](/docs/infra/remote-cache#vercel-remote-cache), and the [GitHub Actions cache](/docs/infra/remote-cache#github-actions-cache).
 
 ## Triage advisor cache
 
@@ -225,6 +252,12 @@ Ollama model and endpoint changes request a new verdict.
 An invalid selected relay URL warns and uses the default. It does not retry the saved URL.
 Relay pins use `$LPM_HOME/relay-pins/<host>`.
 See [`lpm tunnel`](/docs/infra/tunnel), [`lpm hosts`](/docs/infra/hosts), and [`lpm proxy`](/docs/infra/proxy).
+
+## Sessions
+
+| Variable | Behavior |
+| --- | --- |
+| `LPM_NO_SESSION` | Disables automatic [`lpm sessions`](/docs/dev/sessions#script-servers-from-lpm-run) publishing for [`lpm run`](/docs/dev/run) and script shortcuts. Empty, `0`, and case-insensitive `false` keep publishing enabled after whitespace removal. Other values disable it. Does not affect [`lpm dev`](/docs/dev/dev). |
 
 ## Script context
 
@@ -262,6 +295,7 @@ These diagnostic controls also work in release builds. Their behavior can change
 | `LPM_NPM_FANOUT` | Positive integer limit for concurrent metadata requests, capped at 512. Invalid values use the selected pipeline default. |
 | `LPM_NPM_ROUTE` | Diagnostic `direct` or `proxy` routing override. Use `.npmrc` for normal registry configuration. |
 | `LPM_DEEP_FOLLOWUP` | Default enabled. A value that starts with `0` disables deeper resolver follow-up. This is a toggle, not a numeric depth. |
+| `LPM_RESOLVER_COMMIT_ORDER` | The value `request` commits metadata in request order, not as it arrives. LPM CLI trims the value and ignores letter case. The graph is the same. Other values keep arrival order. See [Commit order](/docs/packages/resolver#commit-order). |
 
 ## Diagnostic / experimental
 
@@ -276,7 +310,7 @@ LPM_TIMING_DETAIL=trace lpm install --json
 | `LPM_HTTP` | Exact `h1-pool` selects HTTP/1 pooling instead of the build's default transport. |
 | `LPM_STREAM_FETCH` | Exact `0` disables streaming fetch. |
 | `LPM_SERIAL_LINK` | Exact `1` disables parallel linking. |
-| `LPM_MAX_BLOCKING_THREADS` | Positive integer cap for blocking runtime threads. Zero or invalid values use the runtime default. |
+| `LPM_MAX_BLOCKING_THREADS` | Integer from 1 to 4096 that caps blocking runtime threads. LPM CLI trims whitespace. The default is twice the CPU count plus 4, kept between 16 and 32. With 1 GiB of memory or less, the default is kept between 8 and 12. On Linux, LPM CLI uses the container memory limit when one is set. If `--workspace-concurrency` or `LPM_WORKSPACE_CONCURRENCY` is set, the default grows by that number for a command that can install workspace projects, such as `lpm install`, `lpm ci`, or `lpm add`. Other commands keep the default. So do dry runs, `lpm install --global`, `lpm migrate --rollback`, and `lpm add --pm` with npm, pnpm, Yarn, or Bun. A value that is not an integer from 1 to 4096 prints a warning, and LPM CLI uses the default. |
 | `LPM_STORE_VERSION` | Empty, `2`, or `v2` selects the default. `3` or `v3` selects experimental file-level storage. `1` or `v1` selects the legacy layout. Unknown values warn and use v2. |
 | `LPM_TYPOSQUAT_GUARD` | Diagnostic suspicious-name toggle, subject to saved settings and security floors. Prefer [`lpm config typosquat`](/docs/infra/config). |
 | `LPM_EXPERIMENT_NPM_FIREWALL` | Legacy alias for `LPM_NPM_FIREWALL`. The canonical variable takes precedence by presence. |

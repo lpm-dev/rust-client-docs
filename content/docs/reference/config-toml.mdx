@@ -50,6 +50,7 @@ allow-degraded = false
 | `save-prefix` | `"^"`, `"~"`, `""` | `"^"` | Prefix for newly saved resolved versions. Empty means exact. |
 | `save-exact` | Boolean | `false` | Save exact versions regardless of the prefix. |
 | `workspace-concurrency` | Positive integer or decimal string | Host parallelism | Concurrent packages for workspace run, test, and bench commands. |
+| `verify-deps-before-run` | `"off"`, `"warn"`, `"error"`, `"prompt"`, `"install"`, or `false` | Command default | Check dependency freshness before running scripts, tests, benchmarks, or dev servers. |
 
 Project `lpm.toml` overrides each save key independently.
 Explicit save flags take precedence. Explicit dependency specifications and existing entries have separate preservation rules.
@@ -68,12 +69,16 @@ lpm run build --all --workspace-concurrency 2
 | Key | Type | Default | Behavior |
 | --- | --- | --- | --- |
 | `linker` | `"hoisted"` or `"isolated"` | Automatic | Node modules layout. See [linker precedence](#linker-precedence). |
+| `resolution-mode` | `"highest"` or `"lowest-direct"` | `"highest"` | Direct-dependency selection strategy. See [direct resolution mode](/docs/packages/resolver#direct-resolution-mode-highest-vs-lowest-direct). |
 | `engine-strict` | Boolean | `true` (root), `false` (required dependencies) | Enforce supported engine requirements. Unset enforces root engines and warns on required dependencies. Explicit `true` enforces both. Explicit `false` turns both into warnings. |
+| `runtime-auto-download` | Boolean | `true` | Allow automatic downloads for managed Node.js and Bun runtimes, including `devEngines.runtime` `onFail: "download"`. |
+| `pm-on-fail` | `"ignore"`, `"warn"`, `"error"`, or `"download"` | `"warn"` | Action when `package.json > packageManager` or `devEngines.packageManager` does not match. `"download"` is a machine-global opt-in (only valid in `~/.lpm/config.toml` or `LPM_PM_ON_FAIL`, never in repository `lpm.toml`). |
 | `strict-peer-dependencies` | Boolean | `false` | Fail on missing required peers, incompatible peer versions, and peer conflicts. |
 | `auto-install-peers` | Boolean | `true` | Install missing non-optional peers at the project root. |
 | `install-time-source-analysis` | Boolean | `false` | Analyze package source during extraction and for the install summary. |
 | `fetch-lpm-security-insights` | Boolean | `true` | Use LPM.dev Registry security and lifecycle data for its packages. |
 | `audit-after-install` | Boolean | `false` | Add an audit summary after a successful install. Findings do not fail installation. |
+| `prefer-offline` | Boolean | `false` | Reuse cached registry metadata up to 24 hours stale before revalidating over the network. |
 | `noSecuritySummary` | Boolean | `false` | Hide the human-readable install security summary. |
 
 `engine-strict` follows this precedence: `--no-engine-strict`, workspace-root `lpm.engineStrict`, project `.npmrc`, this file, user `.npmrc`, then the default split policy.
@@ -163,7 +168,8 @@ Protected system and credential paths remain denied. See [script capabilities](/
 | `minimum-release-age-exclude` | String array | `[]` | Package names, exact package versions, or `@scope/*` exceptions. |
 | `allowNew` | Boolean | `false` | Request a cooldown bypass during installation. Requires authorization when the cooldown applies. |
 
-Minimum age resolves from the CLI flag, project value, this file, then zero.
+Minimum age resolves from the CLI flag, project value, this file, the [release age of npm or pnpm](/docs/packages/install#a-release-age-from-npm-or-pnpm), then zero.
+If a managed policy or an approved configuration sets a higher minimum, that minimum applies.
 The age policy resolves from the project value, this file, then `direct`. The string `"default"` also means `direct`.
 Exclusions merge CLI entries, project entries, and user entries, with duplicates removed.
 `allowNew` combines with `--allow-new`.
@@ -183,6 +189,9 @@ Approved floors can prevent a lower age or broader exclusion.
 | --- | --- | --- | --- |
 | `signatures` | Boolean | `false` | Require valid npm registry signatures for registry packages. |
 | `trust-policy` | `"off"` or `"no-downgrade"` | `"off"` | Refuse weaker trusted-publisher or verified provenance evidence than established package history. |
+| `trust-policy-exclude` | String array | `[]` | Package names, exact package versions, or `@scope/*` selectors exempt from `trust-policy`. |
+| `trust-policy-ignore-after-secs` | Nonnegative integer or decimal string | `0` | Exempt package versions published longer ago than this cutoff from `trust-policy`. Zero checks all versions. |
+| `block-exotic-subdeps` | Boolean | `true` | Block non-registry transitive dependencies (`git`, remote tarball URL, `file:`, `link:`). |
 | `integrity` | `"source"` or `"tree"` | `"source"` | Check reused store source identity, or also hash expanded files. |
 | `sigstore.verify` | `"deny"`, `"warn"`, `"off"` | `"deny"` | Response to invalid provenance. |
 | `sigstore.scope` | `"approved"` or `"all"` | `"approved"` | Verify previously approved identities, or all resolved packages. |
@@ -192,6 +201,9 @@ Approved floors can prevent a lower age or broader exclusion.
 ```toml
 signatures = true
 trust-policy = "no-downgrade"
+trust-policy-ignore-after-secs = 31536000
+trust-policy-exclude = ["legacy-pkg@1.2.3"]
+block-exotic-subdeps = true
 integrity = "tree"
 typosquat-guard = "on"
 
@@ -206,9 +218,12 @@ availability = "strict"
 `LPM_PROVENANCE_ENFORCE` overrides provenance posture, subject to approved floors.
 See [Environment variables](/docs/reference/env-vars) for accepted values.
 
-`trust-policy` uses this file. Unknown strings and non-string values fail instead of disabling the policy.
+`trust-policy`, `trust-policy-exclude`, `trust-policy-ignore-after-secs`, and `block-exotic-subdeps` use this file and are guarded by your approved machine posture and any managed policy.
+Unknown strings and invalid values fail instead of disabling the policy.
 The verified artifact-history floor applies even with provenance warnings, skip flags, or best-effort availability.
 Attestation pointers alone do not establish verified history.
+Versions without a publish timestamp are never exempt from `trust-policy-ignore-after-secs`.
+Manage `trust-policy-exclude` with [`lpm config trust-policy-exclude`](/docs/infra/config#configure-trust-policy-exceptions) because generic `lpm config set` rejects array values.
 
 A valid explicit typosquat setting takes precedence over the diagnostic environment toggle.
 `default` removes the explicit setting through the CLI. It cannot weaken an approved or managed guard without approval.
@@ -322,7 +337,7 @@ Automatic skill installation also accepts whitespace and case variations.
 Unknown top-level keys usually have no effect. Firewall policy names and extension fields are exceptions.
 Invalid-value behavior also differs:
 
-- Invalid `force-security-floor` or `trust-policy` values fail security-sensitive reads and configuration writes.
+- Invalid `force-security-floor`, `trust-policy`, `trust-policy-ignore-after-secs`, `trust-policy-exclude`, or `block-exotic-subdeps` values fail security-sensitive reads and configuration writes.
 - Invalid `sigstore.verify` values fall back to `deny`.
 - Unknown string values for `linker`, `sigstore.scope`, and `sigstore.availability` fail. Non-string values act as absent during installation.
 - Invalid ordinary Boolean values usually act as absent. Source analysis, Registry insights, and automatic skill settings have stricter readers.

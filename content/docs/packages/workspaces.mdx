@@ -84,7 +84,7 @@ lpm run build --filter web
 
 ## Install and change dependencies
 
-At the workspace root, [`lpm install`](/docs/packages/install#workspaces) refreshes the members and the root. Inside a member, a bare install stays local to that member.
+At the workspace root, [`lpm install`](/docs/packages/install#workspaces) refreshes the members and the root. Inside a member, a bare install refreshes that member. First, it installs the workspace projects that the member links, as [linked members](#linked-members) describes. A workspace project is a member or the root.
 
 ```bash
 # Refresh the whole workspace from a member
@@ -93,7 +93,7 @@ lpm install --recursive
 # Refresh only the current project
 lpm install --no-recursive
 
-# Refresh selected members and their required local dependencies
+# Refresh selected members and the workspace projects they link
 lpm install --recursive --filter web
 lpm install --recursive --filter-prod web
 
@@ -105,7 +105,7 @@ lpm install typescript --save-dev -w
 lpm uninstall zod --filter web
 ```
 
-Filtered refreshes include the required workspace dependency closure. They exclude unrelated members and the root. `--filter-prod` excludes development edges from that selection.
+Filtered refreshes include the workspace projects that the selected members link, at any depth. They exclude the other members. They exclude the root, unless a selected member links it. `--filter-prod` excludes development edges from that selection.
 
 `--recursive` refreshes existing manifests. It does not add package arguments to every member.
 
@@ -139,6 +139,131 @@ These specifications remain unchanged under [save policy](/docs/packages/save-po
 A `workspace:` self-reference in production, optional, or peer dependencies fails. A dev-only self-reference is excluded from installation.
 
 Matching local packages can also satisfy compatible ordinary version ranges, including transitive registry dependencies. A nonmatching version requires another candidate.
+
+## Linked members
+
+A project uses each workspace member that it depends on through a link to the member's folder. This is a linked member. The link is a symbolic link in the project's `node_modules`. On Windows without the right to create symbolic links, it is a junction.
+
+```text
+apps/web/node_modules/@my-co/shared → packages/shared
+```
+
+When you edit or add a file in the member, the project sees the change at once. You do not have to install again. A change to the `package.json` of the member, such as to its `bin` or its dependencies, needs another install. If a member sets `publishConfig.directory`, the project links that directory instead of the folder of the member.
+
+A linked member resolves its own dependencies from its own `node_modules`, which its own install creates. For this reason, an install of one project also installs the workspace projects that it links. See [linked workspace members](/docs/packages/install#linked-workspace-members) for the install order.
+
+- A project links only the members that it declares. Each member links the members that it declares in its own install.
+- A `file:` or `link:` dependency on the folder of a member links the member too, as `workspace:` does.
+- A registry package that depends on a member, or peers on it, gets the folder of the member too. The project and the package load one instance of the member.
+- The root counts as a workspace project when its `package.json` has a `name`. A member that depends on the root links the folder of the root.
+- Every [store version](/docs/infra/store#store-versions) links the members that a project declares in this way. The exception is a member that the project installs as an [injected copy](#injected-copies).
+- The legacy v1 store places the files of a member that a registry package reaches one by one. A new file in that member then needs another install.
+
+A workspace project also links the members that it declares as peers into its own `node_modules`. These rules apply:
+
+- If the project also declares the name as a dependency that the install keeps, that dependency decides what the name links to. When `--omit` leaves that dependency out, the peer links the member.
+- With `--omit optional`, a peer that `peerDependenciesMeta` marks as optional is not linked.
+- A required peer that cannot link a member is skipped with a warning. For example, its `workspace:` range names no member, or the version of the member does not match the range. An optional peer is skipped without a warning.
+
+```text
+not linking peer <name> of <package>: <reason>
+```
+
+With `--json`, the warning is in the report's `warnings`.
+
+The `bin` commands of a linked member get shims in the project's `node_modules/.bin`. Each shim runs the script of the member through the project's link, by a relative path. A shim therefore runs the current script. On macOS and Linux, it also continues to work after you move the workspace. If a dependency of the project has a command with the same name, the dependency keeps that command.
+
+A bin that the member's own lifecycle scripts build gets its shim after those scripts run. In a link cycle, a project of the cycle can build bins in its own install script. These bins get their shims when that project finishes. If a bin is still missing or cannot be used, the install warns one time. The warning comes after the scripts of the member, or after the whole cycle:
+
+```text
+WARN workspace member bin <command> from <package>: <reason>
+```
+
+If you build a missing bin later, for example with the `build` script of the member, the next `lpm install` gives it its shim. This also occurs when nothing else changed.
+
+The member's own install runs its lifecycle scripts, as it does for any project. The install of a project that links the member does not list or run them as dependency scripts. A dependency script can read the workspace folders that its dependencies link, but not the secret files in them. See [workspace folders](/docs/packages/rebuild#workspace-folders).
+
+`lpm.lock` has no package row for a member that a project declares. An importer is the record of one project in `lpm.lock`. The importer of the member records the dependencies of the member. See [workspace members in `lpm.lock`](/docs/reference/lockfile-format#workspace-members).
+
+## Injected copies
+
+An injected copy is a copy of the files of a member in the store. A project installs it instead of a link. The project resolves the copy like a registry package, so the copy gets the project's own instances of its peers. Use a copy when a member must load the consumer's version of a peer, such as a UI library that peers on `react`.
+
+To copy one dependency, mark it in the consumer's `package.json`:
+
+```json title="apps/web/package.json"
+{
+  "dependencies": { "@acme/ui": "workspace:*" },
+  "dependenciesMeta": {
+    "@acme/ui": { "injected": true }
+  }
+}
+```
+
+The key in `dependenciesMeta` is the name under which the project declares the dependency.
+
+To copy every workspace dependency of every project, set `injectWorkspacePackages` at the workspace root, in `pnpm-workspace.yaml` or in the root `package.json`:
+
+```yaml title="pnpm-workspace.yaml"
+injectWorkspacePackages: true
+```
+
+```json title="package.json at the workspace root"
+{
+  "lpm": { "injectWorkspacePackages": true }
+}
+```
+
+- LPM CLI reads `injectWorkspacePackages` only at the workspace root. The value in the root `package.json` takes precedence over the value in `pnpm-workspace.yaml`.
+- `"injected": false` does not remove a dependency from `injectWorkspacePackages`.
+- A dependency that the project declares with `link:` is never injected.
+- A required workspace peer can be injected. An optional peer stays a link.
+- A member with a `publishConfig.directory` is copied from that directory when the directory holds a `package.json`, for example after a build. Until then, the project links that directory.
+- Under `injectWorkspacePackages`, the members that a copy depends on are copies too, at any depth.
+- Without `injectWorkspacePackages`, the members that a copy depends on stay links, so the copy and the consumer share one instance of them. If the project injects one of these members, the copy gets the project's copy of it.
+- LPM CLI installs the member, and runs its lifecycle scripts, before it makes the copy.
+- A `file:` folder that depends on an injected member gets the project's copy too, so both load one instance.
+- The legacy v1 store ignores injection and links every member.
+
+An install refreshes a copy when the files of the member change. The next `lpm install` finds an edited, added, or deleted file in the member and copies the member again. An offline install also copies the current files of the member. A project with copies does not use the quickest up-to-date check, because LPM CLI must look at the files of the member.
+
+A copy follows the rules of a [`file:` folder copy](/docs/packages/install#file-folders). For example, a link to a file or directory inside the member stays inside the copy. The names that the store uses for its own records are left out in any letter case.
+
+An optional Git dependency of the member that the install cannot fetch is skipped with a warning. A copy cannot hold a dependency on a tarball URL. If the member declares one as optional, the install leaves it out with a warning. A required one fails the install.
+
+To refresh the copies after the build of a member, without an install, list the script in [`syncInjectedDepsAfterScripts`](/docs/dev/run#refresh-injected-copies-after-a-script).
+
+`lpm.lock` records a copy as a `directory+` row. The row has the dependencies of the member and a full manifest fingerprint. See [workspace members in `lpm.lock`](/docs/reference/lockfile-format#workspace-members).
+
+When a member changes from a link to a copy, `lpm.lock` is out of date. An online install resolves again and prints:
+
+```text
+Lockfile records injected workspace members as links; resolving again to copy them.
+```
+
+A frozen install fails:
+
+```text
+Frozen lockfile mismatch
+  lockfile    lpm.lock
+  hint        lpm.lock records workspace member @acme/ui as a link, but this install copies it (injected); run `lpm install` locally and commit lpm.lock
+```
+
+An offline install fails:
+
+```text
+--offline: lpm.lock records workspace member @acme/ui as a link, but this install copies it (injected). Run `lpm install` online to record the current copies, then retry --offline.
+```
+
+A copy that `lpm.lock` records from an older `package.json` of the member also makes `lpm.lock` out of date. An online install resolves again and prints:
+
+```text
+Lockfile records copies of injected workspace members made from older manifests; resolving again.
+```
+
+The frozen and offline errors then say `lpm.lock records a copy of workspace member @acme/ui made from an older package.json`.
+
+When a member changes from a copy to a link, an online install resolves again. A frozen or offline install links the member, warns, and is not recorded as up to date. This is the same as for a [lockfile from an earlier release](/docs/packages/install#linked-workspace-members). In each case, run `lpm install` online and commit `lpm.lock`.
 
 ## Shared lockfile
 
@@ -236,6 +361,9 @@ CLI patterns append to these defaults. There is no one-run flag that clears the 
 | [`lpm filter`](#filter-grammar) | Positional expressions, production filters, `--explain`, and `--fail-if-no-match`. |
 | [`lpm verify`](/docs/dev/verify) | `--affected[=<REF>]`, `--base <REF>`, `-F`/`--filter <EXPR>`, `--no-cache`, and `--json`. |
 | [`lpm workspace context`](#lpm-workspace-context) | `--json` for the package graph, tasks, entrypoints, and sibling worktree overlaps. |
+| [`lpm workspace focus`](#lpm-workspace-focus) | Positional filter expressions, `--clear`, `--prune`, and `--json`. |
+| [`lpm workspace impact`](#lpm-workspace-impact) | A workspace file or directory path and `--json`. |
+| [`lpm workspace check`](#lpm-workspace-check) | `--against <BASE_SHA>` and `--json`. |
 | [`lpm deploy`](#lpm-deploy) | A regular or production filter that selects exactly one member. |
 
 `--all` cannot combine with filters or `--affected`. Git ignore and test patterns apply to commands with Git-based selection.
@@ -278,12 +406,13 @@ lpm verify --affected=origin/main --filter web --json
 lpm verify --no-cache
 ```
 
-`lpm verify` runs four stages in order:
+`lpm verify` runs up to five stages in order:
 
 1. `install_freshness`: LPM CLI checks `lpm.toml`, pending install recovery state, `lpm.lock` fixed-point consistency, and installed `node_modules` without modifying disk.
-2. `typecheck`: LPM CLI runs `typecheck` (or `check`) scripts and `lpm.json` tasks.
-3. `lint`: LPM CLI runs `lint` scripts and `lpm.json` tasks.
-4. `test`: LPM CLI runs `test` scripts and `lpm.json` tasks, skipping the default npm placeholder test script.
+2. `workspace_governance`: When `lpm.toml` or the `--affected` baseline commit configures governance rules, LPM CLI runs [`lpm workspace check`](#lpm-workspace-check).
+3. `typecheck`: LPM CLI runs `typecheck` (or `check`) scripts and `lpm.json` tasks.
+4. `lint`: LPM CLI runs `lint` scripts and `lpm.json` tasks.
+5. `test`: LPM CLI runs `test` scripts and `lpm.json` tasks, skipping the default npm placeholder test script.
 
 `--affected` includes tracked changes against the base ref and non-ignored untracked files. When you pass both `--affected` and `--filter`, LPM CLI runs their intersection. Failures print a short tail (up to 30 lines or 4 KiB) with an exact rerun command, and write full secret-masked logs to `.lpm/logs/`.
 
@@ -297,6 +426,85 @@ lpm workspace context --json
 ```
 
 In a Git repository with linked worktrees, LPM CLI compares uncommitted and unmerged branch changes across sibling worktrees. When two checkouts change the same workspace package, `--json` lists that package in `overlapping_packages` and under each entry in `sibling_worktrees`. Outside a monorepo, the command returns a single-package summary with `members`, `root_tasks`, and `verify_command`.
+
+## `lpm workspace focus`
+
+Scope one worktree to a subset of workspace packages and their transitive local dependencies. LPM CLI writes the active focus to `.lpm/focus.json`, which stays local to that worktree and is ignored by Git.
+
+```bash
+# Focus the current worktree on web and its local dependencies
+lpm workspace focus web
+
+# Inspect active focus
+lpm workspace focus --json
+
+# Remove node_modules directories of unfocused members
+lpm workspace focus web --prune
+
+# Clear sticky focus so every member is active again
+lpm workspace focus --clear
+
+# Override focus for one command without editing .lpm/focus.json
+LPM_FOCUS=web,api lpm verify --json
+```
+
+When focus is active, [`lpm install`](/docs/packages/install), [`lpm run`](/docs/dev/run), [`lpm check`](/docs/dev/check), [`lpm test`](/docs/dev/test), and [`lpm verify`](/docs/dev/verify) operate on the focused closure. Root `lpm.lock` keeps the whole workspace graph intact, so focus never deletes unfocused importers from the lockfile. If a command explicitly targets a package outside the active focus, LPM CLI stops and prints the command to expand focus.
+
+## `lpm workspace impact`
+
+Inspect direct and transitive importers of a file or directory across the workspace.
+
+```bash
+lpm workspace impact packages/core/src/index.ts
+lpm workspace impact packages/core/src/index.ts --json
+```
+
+`lpm workspace impact` parses workspace source files and resolves static imports, dynamic imports, `require()` calls, TypeScript `tsconfig.json` path aliases, and `package.json` `#` subpath imports. JSON output includes `target`, `direct_importers`, `transitive_importers`, `affected_members`, and `recommended_verify` with an exact [`lpm verify`](/docs/dev/verify) command for the impacted packages.
+
+## `lpm workspace check`
+
+Enforce workspace architecture rules declared in [`lpm.toml`](/docs/reference/lpm-toml#workspace-governance) across every workspace member, even when sticky focus is active.
+
+```bash
+# Evaluate singletons, cycle rules, and boundaries against the current workspace
+lpm workspace check
+lpm workspace check --json
+
+# Detect removed or weakened governance rules against a trusted Git base
+lpm workspace check --against origin/main --json
+```
+
+`lpm workspace check` evaluates three rule groups:
+
+1. `workspace.rules.singletons`: Make sure that every named package resolves to one version, source, and peer context across the workspace.
+2. `workspace.rules.no-circular-workspace-deps`: Detect circular dependencies between workspace members at `error` or `warn` severity.
+3. `workspace.boundaries`: Block forbidden manifest dependencies, static or dynamic imports, `require()` calls, TypeScript path aliases, and package subpath imports from matching source members to denied target members.
+
+When you pass `--against <BASE_SHA>`, LPM CLI also reads `lpm.toml` from that Git commit, runs the baseline rules against the current workspace, and reports removed, narrowed, or weakened rules under `policy_tampering`. It also detects when a governed workspace member is moved, renamed, or hollowed into a new package to bypass a boundary rule. Tampering failures return `error_code: "policy_tampering"` and `remediation.actor: "human"`.
+
+## Source-first TypeScript packages
+
+Internal workspace packages can point `exports` or `main` directly at `.ts` source files during development and use `publishConfig` to point published or deployed artifacts at compiled `.js` output.
+
+```json title="packages/shared/package.json"
+{
+  "name": "@acme/shared",
+  "version": "1.0.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  }
+}
+```
+
+When you run scripts through [`lpm run`](/docs/dev/run) or [`lpm exec`](/docs/dev/exec), LPM CLI resolves internal workspace TypeScript entrypoints without a pre-build step. When you run [`lpm publish`](/docs/packages/publish#publishconfig-entrypoint-projection) or [`lpm deploy`](#lpm-deploy), LPM CLI projects `publishConfig` overrides onto the packaged manifest and refuses to ship raw executable `.ts`, `.tsx`, `.mts`, or `.cts` entrypoints in Node-selectable runtime fields.
 
 ## `lpm deploy`
 
