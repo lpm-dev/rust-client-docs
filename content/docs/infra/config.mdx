@@ -19,6 +19,9 @@ lpm config <SETTING> [--set <VALUE>]
 lpm config release-age-exclude [list]
 lpm config release-age-exclude add <SELECTOR>
 lpm config release-age-exclude remove <SELECTOR>
+lpm config trust-policy-exclude list
+lpm config trust-policy-exclude add <SELECTOR>
+lpm config trust-policy-exclude remove <SELECTOR>
 ```
 
 The command stores its changes in [`~/.lpm/config.toml`](/docs/reference/config-toml). Only [`lpm config vercel`](#vercel-remote-cache) changes the `lpm.json` of a project instead.
@@ -92,6 +95,8 @@ Omit `--set` to select a value in an interactive terminal. JSON mode and non-int
 | `sigstore` | `availability=best-effort`, `availability=strict` | Control missing or unavailable attestations in installs, approvals, and rebuilds |
 | `signatures` | `true`, `false` | Verify npm registry package signatures during install |
 | `trust-policy` | `off`, `no-downgrade` | Block weaker npm publisher or provenance trust |
+| `trust-policy-ignore-after` | `off`, `0`, or a duration | Exempt package versions older than a cutoff from `trust-policy` |
+| `exotic-subdeps` | `true`, `false` | Block non-registry transitive dependencies such as git, tarball URL, `file:`, or `link:` |
 | `typosquat` | `default`, `on`, `off` | Control suspicious direct dependency name analysis |
 | `firewall` | `off`, `monitor`, `enforce` | Control LPM Firewall verdicts for public npm packages |
 | `integrity` | `source`, `tree` | Control validation of reused package-store objects |
@@ -239,7 +244,7 @@ The generic action rejects `policy`, `tunnel`, and every other dotted key, inclu
 The generic action rejects `engine-strict-dependencies` because it is a derived display key in `lpm config list`.
 Use `lpm config set engine-strict true` or `lpm config set engine-strict false` instead.
 
-The generic action also rejects `minimum-release-age-exclude` because this key requires an array. Use `lpm config release-age-exclude add <selector>` instead.
+The generic action also rejects `minimum-release-age-exclude` and `trust-policy-exclude` because both keys require an array. Use `lpm config release-age-exclude add <selector>` or `lpm config trust-policy-exclude add <selector>` instead.
 
 If another key requires an array or nested table, edit the file directly. For example, `script-read-allow` and `max-sandbox-write-roots` require TOML arrays.
 
@@ -382,6 +387,51 @@ Use [`lpm trust release-age-exclude`](/docs/packages/trust#lpm-trust-release-age
 
 See the [`lpm trust` storage contract](/docs/packages/trust#project-scope-and-storage) for the merge order and workspace behavior.
 
+### Configure trust-policy exceptions
+
+When `trust-policy` is set to `no-downgrade`, LPM CLI rejects versions that drop publisher or provenance trust. You can exempt older releases by age or exempt specific packages.
+
+Set an age cutoff so versions published longer ago than the cutoff skip downgrade checks:
+
+```bash
+lpm config trust-policy --set no-downgrade
+lpm config trust-policy-ignore-after --set 1y
+```
+
+Use `off` or `0` to check all versions regardless of publish age. Accepted duration units are `s`, `m`, `h`, `d`, `w`, and `y`. Releases with a missing publish timestamp are never exempt.
+
+Add a package, exact version, or scope exclusion for `trust-policy`:
+
+```bash
+lpm config trust-policy-exclude add legacy-pkg
+lpm config trust-policy-exclude add legacy-pkg@1.2.3
+lpm config trust-policy-exclude add '@company/*'
+lpm config trust-policy-exclude list
+```
+
+Remove an exclusion with the same complete selector:
+
+```bash
+lpm config trust-policy-exclude remove legacy-pkg@1.2.3
+```
+
+Adding a trust-policy exclusion or shortening `trust-policy-ignore-after` requires security approval, even when `trust-policy` is currently `off`. A managed `trust-policy = "no-downgrade"` policy clears local exclusions and pins the age cutoff unless the managed policy sets one.
+
+If `~/.lpm/config.toml` already contained `trust-policy = "no-downgrade"` before signed posture protection was enabled, run `lpm config trust-policy --set no-downgrade` once to seal it into your approved security posture.
+
+### Control exotic transitive dependencies
+
+By default, `block-exotic-subdeps` is enabled (`true`). LPM CLI blocks transitive dependencies that use `git`, remote tarball URLs, `file:`, or `link:` specs.
+
+Inspect or update the setting with the focused command:
+
+```bash
+lpm config exotic-subdeps --set true
+lpm config exotic-subdeps --set false
+```
+
+Disabling `block-exotic-subdeps` requires security approval and can be blocked by a managed policy or `force-security-floor`. Disabling it only permits workspace source-graph Git subdependencies and lockfile replay. Registry-published packages still require a registry override in `package.json > lpm.overrides` to rescue an exotic transitive dependency.
+
 ### Monitor public npm packages with LPM Firewall
 
 This recipe signs in, enables monitor mode, and runs an install:
@@ -415,6 +465,8 @@ LPM CLI guards changes that weaken an approved security setting. Guarded control
 - The release-age duration and scope
 - The lifecycle-script sandbox
 - Sigstore verification mode
+- Trust policy, its exclusions, and its ignore-after cutoff
+- Exotic transitive dependency blocking
 - Typosquat analysis
 - LPM Firewall mode and policy-group actions
 - Install-time source analysis
