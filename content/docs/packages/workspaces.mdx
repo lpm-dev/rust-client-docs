@@ -361,6 +361,9 @@ CLI patterns append to these defaults. There is no one-run flag that clears the 
 | [`lpm filter`](#filter-grammar) | Positional expressions, production filters, `--explain`, and `--fail-if-no-match`. |
 | [`lpm verify`](/docs/dev/verify) | `--affected[=<REF>]`, `--base <REF>`, `-F`/`--filter <EXPR>`, `--no-cache`, and `--json`. |
 | [`lpm workspace context`](#lpm-workspace-context) | `--json` for the package graph, tasks, entrypoints, and sibling worktree overlaps. |
+| [`lpm workspace focus`](#lpm-workspace-focus) | Positional filter expressions, `--clear`, `--prune`, and `--json`. |
+| [`lpm workspace impact`](#lpm-workspace-impact) | A workspace file or directory path and `--json`. |
+| [`lpm workspace check`](#lpm-workspace-check) | `--against <BASE_SHA>` and `--json`. |
 | [`lpm deploy`](#lpm-deploy) | A regular or production filter that selects exactly one member. |
 
 `--all` cannot combine with filters or `--affected`. Git ignore and test patterns apply to commands with Git-based selection.
@@ -403,12 +406,13 @@ lpm verify --affected=origin/main --filter web --json
 lpm verify --no-cache
 ```
 
-`lpm verify` runs four stages in order:
+`lpm verify` runs up to five stages in order:
 
 1. `install_freshness`: LPM CLI checks `lpm.toml`, pending install recovery state, `lpm.lock` fixed-point consistency, and installed `node_modules` without modifying disk.
-2. `typecheck`: LPM CLI runs `typecheck` (or `check`) scripts and `lpm.json` tasks.
-3. `lint`: LPM CLI runs `lint` scripts and `lpm.json` tasks.
-4. `test`: LPM CLI runs `test` scripts and `lpm.json` tasks, skipping the default npm placeholder test script.
+2. `workspace_governance`: When `lpm.toml` or the `--affected` baseline commit configures governance rules, LPM CLI runs [`lpm workspace check`](#lpm-workspace-check).
+3. `typecheck`: LPM CLI runs `typecheck` (or `check`) scripts and `lpm.json` tasks.
+4. `lint`: LPM CLI runs `lint` scripts and `lpm.json` tasks.
+5. `test`: LPM CLI runs `test` scripts and `lpm.json` tasks, skipping the default npm placeholder test script.
 
 `--affected` includes tracked changes against the base ref and non-ignored untracked files. When you pass both `--affected` and `--filter`, LPM CLI runs their intersection. Failures print a short tail (up to 30 lines or 4 KiB) with an exact rerun command, and write full secret-masked logs to `.lpm/logs/`.
 
@@ -422,6 +426,85 @@ lpm workspace context --json
 ```
 
 In a Git repository with linked worktrees, LPM CLI compares uncommitted and unmerged branch changes across sibling worktrees. When two checkouts change the same workspace package, `--json` lists that package in `overlapping_packages` and under each entry in `sibling_worktrees`. Outside a monorepo, the command returns a single-package summary with `members`, `root_tasks`, and `verify_command`.
+
+## `lpm workspace focus`
+
+Scope one worktree to a subset of workspace packages and their transitive local dependencies. LPM CLI writes the active focus to `.lpm/focus.json`, which stays local to that worktree and is ignored by Git.
+
+```bash
+# Focus the current worktree on web and its local dependencies
+lpm workspace focus web
+
+# Inspect active focus
+lpm workspace focus --json
+
+# Remove node_modules directories of unfocused members
+lpm workspace focus web --prune
+
+# Clear sticky focus so every member is active again
+lpm workspace focus --clear
+
+# Override focus for one command without editing .lpm/focus.json
+LPM_FOCUS=web,api lpm verify --json
+```
+
+When focus is active, [`lpm install`](/docs/packages/install), [`lpm run`](/docs/dev/run), [`lpm check`](/docs/dev/check), [`lpm test`](/docs/dev/test), and [`lpm verify`](/docs/dev/verify) operate on the focused closure. Root `lpm.lock` keeps the whole workspace graph intact, so focus never deletes unfocused importers from the lockfile. If a command explicitly targets a package outside the active focus, LPM CLI stops and prints the command to expand focus.
+
+## `lpm workspace impact`
+
+Inspect direct and transitive importers of a file or directory across the workspace.
+
+```bash
+lpm workspace impact packages/core/src/index.ts
+lpm workspace impact packages/core/src/index.ts --json
+```
+
+`lpm workspace impact` parses workspace source files and resolves static imports, dynamic imports, `require()` calls, TypeScript `tsconfig.json` path aliases, and `package.json` `#` subpath imports. JSON output includes `target`, `direct_importers`, `transitive_importers`, `affected_members`, and `recommended_verify` with an exact [`lpm verify`](/docs/dev/verify) command for the impacted packages.
+
+## `lpm workspace check`
+
+Enforce workspace architecture rules declared in [`lpm.toml`](/docs/reference/lpm-toml#workspace-governance) across every workspace member, even when sticky focus is active.
+
+```bash
+# Evaluate singletons, cycle rules, and boundaries against the current workspace
+lpm workspace check
+lpm workspace check --json
+
+# Detect removed or weakened governance rules against a trusted Git base
+lpm workspace check --against origin/main --json
+```
+
+`lpm workspace check` evaluates three rule groups:
+
+1. `workspace.rules.singletons`: Make sure that every named package resolves to one version, source, and peer context across the workspace.
+2. `workspace.rules.no-circular-workspace-deps`: Detect circular dependencies between workspace members at `error` or `warn` severity.
+3. `workspace.boundaries`: Block forbidden manifest dependencies, static or dynamic imports, `require()` calls, TypeScript path aliases, and package subpath imports from matching source members to denied target members.
+
+When you pass `--against <BASE_SHA>`, LPM CLI also reads `lpm.toml` from that Git commit, runs the baseline rules against the current workspace, and reports removed, narrowed, or weakened rules under `policy_tampering`. It also detects when a governed workspace member is moved, renamed, or hollowed into a new package to bypass a boundary rule. Tampering failures return `error_code: "policy_tampering"` and `remediation.actor: "human"`.
+
+## Source-first TypeScript packages
+
+Internal workspace packages can point `exports` or `main` directly at `.ts` source files during development and use `publishConfig` to point published or deployed artifacts at compiled `.js` output.
+
+```json title="packages/shared/package.json"
+{
+  "name": "@acme/shared",
+  "version": "1.0.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  }
+}
+```
+
+When you run scripts through [`lpm run`](/docs/dev/run) or [`lpm exec`](/docs/dev/exec), LPM CLI resolves internal workspace TypeScript entrypoints without a pre-build step. When you run [`lpm publish`](/docs/packages/publish#publishconfig-entrypoint-projection) or [`lpm deploy`](#lpm-deploy), LPM CLI projects `publishConfig` overrides onto the packaged manifest and refuses to ship raw executable `.ts`, `.tsx`, `.mts`, or `.cts` entrypoints in Node-selectable runtime fields.
 
 ## `lpm deploy`
 

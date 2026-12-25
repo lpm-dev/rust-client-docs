@@ -1,0 +1,164 @@
+---
+title: AI-ready monorepos and Git worktrees
+description: "Run parallel AI agents in monorepo Git worktrees with a global virtual store, lockfile repair, focus, and governance."
+---
+
+Large monorepos break when many developers or AI coding agents work in parallel. Duplicate installs fill the disk, lockfile edits cause merge conflicts, partial test runs hide broken dependents, and agents weaken workspace rules to pass a task. LPM CLI solves these failures with one default virtual store, automatic lockfile repair, scoped focus, and built-in workspace governance.
+
+## Multi-format monorepo support
+
+Most package managers install only the workspace format that they define. A repository that uses `pnpm-workspace.yaml` with catalogs and overrides fails under another manager. A repository that uses `.yarnrc.yml` catalogs or `package.json` workspaces requires a different tool.
+
+LPM CLI installs all of these workspace formats into one `lpm.lock` file and one workspace graph:
+
+- `package.json` `workspaces` arrays and objects with negated globs and `workspaces.catalog` or `workspaces.catalogs`.
+- `pnpm-workspace.yaml` member globs, `catalog`, `catalogs`, `overrides`, `packageExtensions`, `injectWorkspacePackages`, `verifyDepsBeforeRun`, and hoist rules.
+- `.yarnrc.yml` `catalog` and `catalogs` definitions.
+- `workspace:*`, `workspace:^`, `workspace:~`, semver ranges, relative workspace paths, and `catalog:` references.
+
+You do not rewrite existing monorepo configuration to adopt LPM CLI. LPM CLI works with npm, LPM.dev Registry, and private registries through `.npmrc`.
+
+## Global virtual store and concurrent Git worktrees
+
+A Git worktree (a separate checkout that shares one Git history) lets each AI agent or branch run in its own folder without file collisions. Traditional installs duplicate `node_modules` for every worktree, which wastes disk space and slows agent startup.
+
+```bash
+git clone --bare https://github.com/your-org/your-repo.git your-repo
+cd your-repo
+git worktree add ../main main
+git worktree add ../agent-1 feat/agent-task-1
+cd ../agent-1
+lpm install
+```
+
+Some package managers keep a virtual store inside each project by default and offer a global virtual store only as an opt-in experimental mode. LPM CLI uses its v2 global virtual store by default on every local machine and in CI.
+
+LPM CLI stores immutable package bytes in `~/.lpm/store/v2/objects/` and creates shared dependency layouts in `~/.lpm/store/v2/links/`. The `node_modules` folder in each worktree points into those shared link entries. LPM CLI uses symbolic links on Unix and symbolic links or junctions on Windows.
+
+LPM CLI does not hardlink canonical store objects into link entries. On APFS and Linux reflink filesystems, it creates independent writable files with copy-on-write clones (fast copies that share disk blocks until modified). On other filesystems, it creates independent file copies. A build script or patch in one worktree cannot corrupt canonical package files in the store.
+
+Concurrent worktrees also share execution speed without stepping on each other:
+
+- Each worktree holds its own `.lpm/.install.lock`, so parallel installs in sibling worktrees do not block each other.
+- `lpm run` and `lpm verify` reuse one machine-wide task cache in `~/.lpm/cache/tasks/` with checkout-path-independent keys.
+- `lpm workspace context --json` inspects sibling Git worktrees and reports overlapping modified packages before merge time.
+- `lpm sessions list --worktree --json` and `lpm sessions wait --worktree --service web --json` isolate `lpm dev` session discovery to the active worktree.
+- Single-package workspace runs (`lpm run <script>`) use a fast freshness snapshot instead of re-reading every manifest in the monorepo.
+
+## Parallel pull requests and conflict-free lockfiles
+
+When 20 agents open dependency pull requests at the same time, flat lockfiles create constant merge conflicts. Manual conflict resolution also risks silent corruption when a Git text merge leaves mismatched hashes behind.
+
+LPM CLI uses a content-addressed TOML `lpm.lock` file where each workspace package entry sits under a deterministic `<name>@<version>#<hash>` key with multiline arrays. Unrelated dependency updates land in separate sections of the file.
+
+If a Git merge still leaves conflict markers in `lpm.lock`, run `lpm install`:
+
+```bash
+lpm install
+lpm install --frozen-lockfile
+```
+
+`lpm install` reads both sides of the conflict, reconciles the lockfile against the current manifests, and writes one clean `lpm.lock`. LPM CLI refuses automatic repair if both sides contain conflicting integrity digests for the same artifact or tampered content addresses.
+
+In CI, `lpm install --frozen-lockfile` and `lpm ci` run a structural fixed-point pass over `lpm.lock`. If a Git text merge produced a clean-looking file with contradictory integrity digests or mixed standalone and workspace sections, the frozen gate fails loudly.
+
+`lpm.lock` stays pure. Deleting `.lpm/` or `lpm.json` leaves `lpm.lock` byte-identical, and cold installs from different focus targets produce the exact same complete lockfile.
+
+## Scoped focus with zero false greens
+
+In a monorepo with hundreds of packages, an agent usually edits one application and its direct libraries. Sticky focus (a local filter stored in `.lpm/focus.json`) limits which members LPM CLI links. LPM CLI links only that application and its transitive workspace dependencies while it keeps the complete root `lpm.lock` unchanged.
+
+```bash
+lpm workspace focus apps/web --prune
+lpm install
+```
+
+You can also override sticky focus for one process with `LPM_FOCUS=apps/web`. Commands that ship or audit the whole repository (`lpm ci`, `lpm deploy`, `lpm publish`, and `lpm workspace check`) always run across every workspace member.
+
+Focus never hides broken dependents outside the focused subset. If an agent edits `packages/core` while focused on `apps/web`, `lpm verify --affected` computes the full upward dependent graph before running any stage.
+
+If an affected package sits outside the active focus, LPM CLI fails closed with `focus_excludes_target`. The error names the excluded packages (such as `apps/admin`) and prints the exact command to widen or clear focus:
+
+```bash
+lpm workspace focus '...@acme/core'
+lpm workspace focus --clear
+```
+
+Before editing a shared file, an agent can run `lpm workspace impact packages/core/src/index.ts --json` to list every direct and transitive importer across the workspace.
+
+## Workspace governance and tamper detection
+
+External linters struggle to keep workspace rules in sync with the real dependency graph. LPM CLI enforces declarative workspace rules in `lpm.toml` during `lpm workspace check` and `lpm verify`.
+
+```toml title="lpm.toml"
+[workspace.rules]
+singletons = ["react", "react-dom", "typescript"]
+no-circular-workspace-deps = "error"
+
+[[workspace.boundaries]]
+from = "packages/core"
+deny = ["apps/*"]
+```
+
+A singleton (a dependency limited to one resolved version) enforces version unity across the monorepo. The rule fails if `lpm.lock` or workspace members resolve multiple versions, peer contexts, or sources for that package. Boundary rules inspect both `package.json` declarations and source imports through AST scanning (bare imports, relative `../../` paths, `#imports`, `tsconfig.json` `paths`, and symlink escapes). Use [`lpm tidy`](/docs/packages/tidy) alongside these rules to catch unused declarations and undeclared phantom imports.
+
+An agent can try to pass a failing task by weakening rules in `lpm.toml` or renaming a governed package. Pass `--against <base-sha>` to `lpm workspace check`, or run `lpm verify --affected` in CI:
+
+```bash
+lpm workspace check --against origin/main --json
+```
+
+LPM CLI reads the `lpm.toml` file from the base commit directly in Git. It evaluates the current tree against the base rules, and it compares the base rules against the head rules. LPM CLI fails with `policy_tampering` and sets `remediation.actor` to `"human"` for any of these edits:
+
+- Removing a singleton or lowering rule severity.
+- Dropping a boundary rule or reducing boundary coverage.
+- Renaming or hollowing out a governed workspace member.
+
+## Source-first TypeScript and shipped-artifact fidelity
+
+Internal workspace libraries do not need a constant watch-build loop during local development. LPM CLI executes workspace TypeScript packages directly from source during `lpm run` and `lpm verify`. For fast workspace type-checking, pass `--grouped` to [`lpm check`](/docs/dev/check#workspaces) with `--engine tsgo` so compatible members share single-program invocations.
+
+Source-first development must not leak raw TypeScript entrypoints into published or deployed artifacts. Both `lpm publish` and `lpm deploy` project `publishConfig` fields (`exports`, `main`, `module`, `types`, `bin`, and 15 related fields) onto the shipped `package.json`.
+
+If any Node-selectable entrypoint still points to a raw `.ts`, `.tsx`, `.mts`, or `.cts` file after projection, `lpm publish` and `lpm deploy` fail closed. Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) and non-Node custom conditions stay allowed.
+
+## One verification entry point for agents
+
+AI agents work best with one deterministic command that returns structured JSON and actionable recovery steps. Run this loop inside the Git worktree of each agent:
+
+```bash
+lpm workspace context --json
+lpm workspace impact packages/core/src/index.ts --json
+lpm verify --affected --json
+```
+
+`lpm verify` runs up to five stages in order: install freshness, workspace governance, typecheck, lint, and test. It prints compact failure tails to stdout, writes secret-masked full logs under `.lpm/logs/`, and returns exact rerun commands in JSON.
+
+Workspace members can also place agent instructions in `<member>/skills/<name>/SKILL.md`. LPM CLI links those member skills into `.agents/skills/` and `.claude/skills/` automatically and scopes them to the active focus.
+
+## How LPM CLI compares for parallel worktrees
+
+The table below compares common per-project or experimental global store setups against the default behavior of LPM CLI.
+
+| Capability | Typical per-project or experimental global store setups | LPM CLI |
+| --- | --- | --- |
+| Global virtual store | Opt-in experimental mode, often disabled in CI | Default v2 store locally and in CI |
+| Store object isolation | Hardlinks or shared mutable store caveats | Copy-on-write clones or independent copies, no hardlinks to canonical objects |
+| Cross-worktree task cache | Separate tool required or path-dependent cache misses | Built-in `~/.lpm/cache/tasks/` with checkout-independent keys |
+| Sibling worktree coordination | Manual tracking of overlapping edits and dev servers | `lpm workspace context` overlap detection and `lpm sessions --worktree` |
+| Parallel PR lockfile conflicts | Manual rebase or regeneration | Automatic conflict repair in `lpm install` plus frozen fixed-point gate |
+| Scoped hydration | Full workspace install or partial installs that skip affected gates | `lpm workspace focus --prune` with `focus_excludes_target` fail-closed gate |
+| Governance and tamper detection | External scripts without base-commit rule diffing | Built-in `lpm.toml` singletons, AST boundaries, and `--against` tamper gates |
+| Source-first shipped artifacts | Manual publish scripts | Built-in `publishConfig` projection and raw `.ts` export refusal |
+
+## See also
+
+- [Workspaces](/docs/packages/workspaces)
+- [Content-addressable store](/docs/packages/content-addressable-store)
+- [Lockfile](/docs/packages/lockfile)
+- [`lpm verify`](/docs/dev/verify)
+- [`lpm.toml`](/docs/reference/lpm-toml#workspace-governance)
+- [Task runner](/docs/dev/task-runner#keys-across-checkouts-and-machines)
+- [`lpm dev`](/docs/dev/dev#session-discovery-and-readiness)
+- [`lpm publish`](/docs/packages/publish#publishconfig-entrypoint-projection)
+- [Dependency skills](/docs/packages/dependency-skills#workspace-member-skills)
