@@ -61,7 +61,7 @@ These commands do not prompt. A preview never approves or applies a fix.
 
 ## Configuration
 
-There is no dedicated audit section in `lpm.json` or `package.json > lpm`. You can define an uncached task:
+Configure advisory ignore rules in `package.json > lpm.audit`. You can also define an uncached task in `lpm.json`:
 
 ```json title="lpm.json"
 {
@@ -156,6 +156,54 @@ Invalid flag combinations, and a `--fail-on` value that isn't a policy, produce 
 With regular or secret JSON output, `success: true` means the scan completed. Findings can still produce a nonzero exit status. Use the process status for CI.
 
 For individual capability selectors, see [lpm query](/docs/packages/query).
+
+## Ignoring advisories
+
+Suppress known vulnerabilities that do not apply to your project in `package.json > lpm.audit`:
+
+```json title="package.json"
+{
+  "lpm": {
+    "audit": {
+      "failOnExpiredIgnores": true,
+      "ignore": [
+        {
+          "id": "GHSA-xxxx-xxxx-xxxx",
+          "reason": "Only reachable in browser parser mode.",
+          "expires": "2027-06-01",
+          "packages": ["example-pkg@1.2.3"]
+        }
+      ]
+    }
+  }
+}
+```
+
+Each entry in `ignore` is an advisory ID string (`GHSA-*`, `CVE-*`, or another OSV advisory ID) or an object:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `id` | Yes | Advisory ID or alias to ignore. Matching ignores case. |
+| `reason` | No | Non-empty note explaining why the exception exists. |
+| `expires` | No | Expiry date (`YYYY-MM-DD`) or RFC 3339 timestamp. Expired rules never suppress findings. |
+| `packages` | No | Non-empty array of package names or exact `name@version` selectors. Omit to apply across all packages. |
+
+In a workspace, rules in the workspace root `package.json` apply to every workspace member. Root and member `failOnExpiredIgnores` values combine so either `true` value fails the audit when an active rule expires.
+
+Use these flags to override or enforce ignore hygiene in CI:
+
+```bash
+# Show every advisory and bypass all ignore rules
+lpm audit --no-ignores
+
+# Fail on expired rules, unused rules, or rules missing reason or expires
+lpm audit --strict-ignores
+
+# Fail if any vulnerability was suppressed by an ignore rule
+lpm audit --fail-on-ignored
+```
+
+[`lpm audit fix`](#fixing-vulnerabilities) respects active ignore rules when choosing upgrade targets and verifying results. If a project uses `pnpm.auditConfig`, [`lpm migrate`](/docs/packages/migrate) converts `ignoreGhsas` and `ignoreCves` into `package.json > lpm.audit.ignore`.
 
 ## Source capabilities
 
@@ -502,6 +550,9 @@ For your own package before upload, [lpm publish](/docs/packages/publish) also c
 | `--level <LEVEL>` | Minimum severity for the regular report and failure decision. Values: `info`, `moderate`, `high`, `critical`. Aliases: `low`, `medium`. |
 | `--fail-on <POLICY>` | Finding policy for the selected scan. Values: `vuln`, `behavior`, `secrets`, `all`. |
 | `--query <SELECTOR>` | Restrict the regular audit to packages matching an [lpm query](/docs/packages/query#selectors) selector. Conflicts with `--secrets` and `--fix`. Fails closed if any package is undecided. |
+| `--no-ignores` | Bypass all `package.json > lpm.audit.ignore` rules for this run. Conflicts with `--secrets`, `--fix`, `--strict-ignores`, and `--fail-on-ignored`. |
+| `--strict-ignores` | Fail if any ignore rule is expired, unused, or missing a `reason` or `expires` date. Conflicts with `--secrets`, `--fix`, and `--no-ignores`. |
+| `--fail-on-ignored` | Fail if any vulnerability was suppressed by an ignore rule. Conflicts with `--secrets`, `--fix`, and `--no-ignores`. |
 | `--secrets` | Select the separate installed-package secret scan. |
 | `--fix` | Alias for `lpm audit fix`. Conflicts with scan options. |
 | `--dry-run` | With `--fix`, preview without file changes. |
