@@ -87,7 +87,7 @@ LPM CLI resolves each argument in this order:
 - Each transitive item in `registryDependencies` gets its own tracked entry in `lpm-sources.json` with a `requiredBy` list, so removing one component keeps shared dependencies intact while another item still needs them.
 - If an item declares `envVars`, LPM CLI appends missing keys to `.env.local` and never overwrites keys that already exist.
 - If an item declares `docs`, LPM CLI prints those notes after installation.
-- If an item declares `css`, `cssVars`, or `tailwind` mutations, LPM CLI prints a warning with the exact snippet so you can apply it to your stylesheet or Tailwind configuration.
+- If an item declares `cssVars` or Tailwind v4 `css` rules and `components.json` configures `tailwind.css`, LPM CLI injects a managed block (`/* lpm:css:start ... */` to `/* lpm:css:end */`) into that stylesheet. Updates refresh the managed block without touching surrounding CSS, and [`lpm remove`](/docs/packages/remove) removes it. Tailwind v3 `tailwind.config` objects and unsupported `@import` statements print a warning with the snippet instead.
 
 ### Shadcn registry security and `${ENV_VAR}` trust
 
@@ -371,6 +371,28 @@ Use `--force` to overwrite file conflicts:
 lpm add @lpm.dev/owner.ui-kit --path src/components --force --yes
 ```
 
+### Three-way updates
+
+Use `--update` to update tracked source packages while keeping local edits:
+
+```bash
+lpm add --update
+lpm add --update @lpm.dev/owner.ui-kit
+lpm add --update shadcn:button --ours
+lpm add --update shadcn:button --theirs
+```
+
+With no package argument, `lpm add --update` updates every tracked entry in `lpm-sources.json`.
+When a tracked file has local edits and the upstream release changes the same file, LPM CLI runs a three-way merge against the baseline saved in `.lpm/source-bases/`.
+
+- Non-overlapping edits merge cleanly.
+- Conflicting edits write standard Git conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) to the file and exit with code 1. Resolve the markers before you run `--update` again.
+- Pass `--ours` with `--update` to keep your local edits on conflicting hunks while taking clean upstream changes.
+- Pass `--theirs` with `--update` to take upstream changes on conflicting hunks, or to overwrite binary and oversized files that cannot merge.
+- `--ours` and `--theirs` require `--update` and cannot be combined.
+
+To check which tracked source packages have newer versions or upstream changes before you update, run [`lpm outdated --sources`](/docs/packages/outdated#check-tracked-source-packages).
+
 To change your answers, run `lpm add` again with the new ones. The add copies what the new answers select and reconciles the files and dependencies that they no longer select, as the table above describes.
 
 ### What a re-run prints
@@ -621,6 +643,9 @@ The published schema supplies editor autocomplete through `$schema`.
 | `--path <PATH>` | Override the destination directory. |
 | `-y`, `--yes` | Skip prompts. Use saved answers, then configuration defaults. Preserve file conflicts unless `--force` is present. |
 | `--force` | Overwrite file conflicts without a prompt. |
+| `--update` | Update tracked source packages using three-way merges for locally edited files. With no package arguments, updates all entries in `lpm-sources.json`. |
+| `--ours` | Resolve conflicting hunks in favor of local edits during `--update`. Conflicts with `--theirs`. |
+| `--theirs` | Resolve conflicting hunks in favor of upstream changes during `--update`. Conflicts with `--ours`. |
 | `--dry-run` | Preview source actions without project changes or dependency installation. |
 | `--no-install-deps` | Skip consumer dependency changes. Still copy Swift source dependencies. |
 | `--skills` | Install package-published skills and link dependency skills for this run, overriding the persistent defaults. |
