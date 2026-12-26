@@ -75,7 +75,7 @@ If the file is absent, [`lpm add`](/docs/packages/add) uses plain source deliver
 Plain delivery still applies [source-selection fallback](#files).
 A valid configuration file activates configured delivery even with `type: "package"`.
 
-### Rules that need LPM CLI 0.90.0
+### Rules that need LPM CLI 0.90.0 or 0.92.0
 
 These rules need LPM CLI 0.90.0 or newer:
 
@@ -84,7 +84,12 @@ These rules need LPM CLI 0.90.0 or newer:
 - [A list of values in a condition](#conditions)
 - [Template rules](#templates)
 
-Earlier versions refuse a configuration file that uses one of them, so their users cannot add the package.
+These rules need LPM CLI 0.92.0 or newer:
+
+- [`slot` on a file rule](#files)
+- [`requires` on a `select` option](#configschema)
+
+Earlier versions refuse a configuration file that uses one of these rules, so their users cannot add the package.
 [`lpm publish`](#what-lpm-publish-checks) warns when the file uses one.
 
 ## `type`
@@ -183,6 +188,29 @@ Each answer selects files through [conditions](#conditions), dependencies throug
 | `options` | array | Required for `select` | One or more strings or `{ "value": "...", "label": "..." }` objects. |
 
 Option objects require `value`. An absent label uses that value.
+For a `multiSelect` field, an option object can also declare `requires`, an array of other option values in the same field:
+
+```json
+{
+  "configSchema": {
+    "components": {
+      "type": "select",
+      "multiSelect": true,
+      "options": [
+        "button",
+        "checkbox",
+        { "value": "table", "requires": ["button"] },
+        { "value": "data-table", "label": "Data Table", "requires": ["table", "checkbox"] }
+      ]
+    }
+  }
+}
+```
+
+When a consumer selects an option, `lpm add` activates its transitive `requires` closure for file rules and dependencies.
+If a consumer removes an option with `?components-=button` while another selected option still requires `button`, LPM CLI keeps `button` and prints a note.
+[`lpm publish`](#what-lpm-publish-checks) refuses `requires` on a non-`multiSelect` field, unknown option names, and cycles.
+
 Answers are strings: a boolean is `true` or `false`, a number is written as JSON writes it, and a multi-select joins its options with commas.
 LPM CLI trims spaces around each selected option, so an option value cannot contain a comma or start or end with a space.
 
@@ -220,7 +248,8 @@ A condition key then matches the values that its answer lists, separated by comm
 | `defaultConfig`, then the field's `default` | The prompt starts at it when no answer is saved. | Used when no answer is saved. |
 
 Without prompts, a required boolean with no answer is `false`, and a required select with one option takes that option.
-A required multi-select without an answer stays unanswered, which selects every option.
+For a multi-select without a saved answer or default, unattended mode fails with an error when the field is required or has more than 10 options. The error names `?field=<items>` so unattended installs do not copy an entire component kit by accident.
+An optional multi-select with 10 or fewer options and no saved answer or default stays unanswered, which selects every option.
 Any other required question without an answer stops `lpm add` before it copies files. The error names the `?field=value` to pass.
 An optional question without an answer stays unanswered.
 
@@ -270,7 +299,8 @@ The selected file list must be nonempty, and destinations must be unique.
 | Rule field | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `src` | string | Required | Source path or pattern relative to the tarball root. |
-| `dest` | string | Source-relative path | Destination relative to the consumer install directory. |
+| `dest` | string | Source-relative path | Destination relative to the consumer install directory, or to the resolved `slot` directory when `slot` is set. |
+| `slot` | `ui`, `components`, `hooks`, `lib`, `utils`, `styles`, or `root` | Unset | Named destination directory resolved from `lpm.toml` `[add.paths]`, `components.json` aliases and `tsconfig.json` paths, framework defaults, or `--path`. |
 | `include` | `always`, `when`, or `never` | `always` | Copy unconditionally, evaluate `condition`, or skip this rule. |
 | `condition` | object | Required for `when` | Expected answers. A value can be a string, boolean, number, or a list of them. |
 | `dependencies` | array | None | Packages the rule's files need at runtime. |
@@ -461,8 +491,7 @@ Dependency names follow the consumer registry configuration.
 Public npm packages, private packages from `.npmrc`, and `@lpm.dev/*` packages are supported.
 Only `@lpm.dev/*` packages always route through LPM.dev Registry.
 
-`--pm` selects `lpm`, `npm`, `pnpm`, `yarn`, `bun`, or `auto`.
-The default is `lpm`. The `auto` value detects the project package manager.
+`lpm add` installs declared dependencies with LPM CLI and applies the project's normal install policies.
 Use `--no-install-deps` to skip dependency installation for one source-copy operation.
 
 ### Resolve-then-write, with rollback
@@ -520,6 +549,7 @@ lpm publish --check --json
 | A condition, `defaultConfig`, or `dependencies` key that names no question, in a package with `configSchema`. | `"condition": { "theme": "dark" }` without a `theme` question |
 | A condition value, default, or `dependencies` answer key that the question can never take. | `"tests": "yes"` for a boolean |
 | An option that no answer can select. | An empty option, an option with a comma or surrounding spaces, or an option listed twice |
+| An invalid `requires` entry on an option. | `requires` on a non-`multiSelect` field, an unknown option value, a self-dependency, or a cycle |
 | A `src` that names no file in the archive, a `src` outside the package, or a `dest` outside the install directory. | `"src": "../shared.ts"` |
 | Two rules that copy to one destination, or a file that another rule copies into as a folder. | Two `"dest": "button.tsx"` rules that one answer selects together |
 | A dependency specification that `lpm add` refuses, or two specifications for one package. | `"vitest@catalog:"`, or `clsx@^2` and `clsx@^1` |
@@ -535,7 +565,7 @@ If a template file is missing from the archive, or the archive cannot be read ba
 
 | Warning | Why |
 | --- | --- |
-| The file uses a [rule that needs LPM CLI 0.90.0](#rules-that-need-lpm-cli-0900). | Consumers on earlier versions cannot add the package. |
+| The file uses a [rule that needs LPM CLI 0.90.0 or 0.92.0](#rules-that-need-lpm-cli-0900-or-0920). | Consumers on earlier versions cannot add the package. |
 | An optional question without a default that a condition or a `dependencies` map uses, in a file without those rules. | Earlier versions read an unanswered question differently. A default makes every version deliver the same files. |
 | A `string` question that no condition, `dependencies` map, or template uses. | Nothing reads the answer. |
 | A template rule whose paths and files hold no token. | The rule copies its files unchanged. |

@@ -8,11 +8,12 @@ import { NpmPackageCard } from "@/components/npm-package-card";
 `lpm add` copies source files into your project so you can edit and commit them with your application.
 
 ```bash
-lpm add [OPTIONS] <PACKAGE>
+lpm add [OPTIONS] <PACKAGE>...
 ```
 
 Use [`lpm install`](/docs/packages/install) to add runtime dependencies to `node_modules`.
-`lpm add` supports registry package names, versions, and tags from npm, LPM.dev Registry, and private registries through `.npmrc`.
+`lpm add` accepts one or more targets in one command.
+It supports packages from npm, LPM.dev Registry, private registries through `.npmrc`, and [shadcn registries](#shadcn-registries).
 Only `@lpm.dev/*` packages always use LPM.dev Registry. See [Registries](/docs/registries).
 
 ## Quickstart
@@ -43,7 +44,8 @@ Without a `package.json` above the current directory, the current directory is t
 
 | Package contents | Behavior |
 | --- | --- |
-| A root `lpm.config.json` | Ask the package's questions, then apply file mappings, templates, import rewrites, and declared dependencies. |
+| A root `lpm.config.json` | Ask the package's questions, then apply file mappings, destination slots, templates, import rewrites, and declared dependencies. |
+| A shadcn registry item | Fetch the `registry-item.json` item and its `registryDependencies`, map files to project slots, rewrite imports, and install declared npm dependencies. See [Shadcn registries](#shadcn-registries). |
 | No `lpm.config.json` | Copy source files and report external imports. No automatic dependency installation. The copy leaves out `package.json` and `lpm.config.json` files, the package's `lpm-skills/` and its own `lpm.lock`, `lpm-sources.json`, `lpm-agent-skills.json` and `lpm-changes/`, files or directories, and `.lpm`, `node_modules` and `.git` at any depth, under any spelling a file system takes for those names or Git reads as `.git`, and `test`, `tests`, and `__tests__` directories. |
 | A Swift source package | Copy Swift source and its LPM.dev Registry source dependencies. See [Swift packages](#swift-packages). |
 
@@ -56,15 +58,77 @@ Neither list includes Node built-ins, URLs, or other `scheme:` imports such as `
 The lists leave out files that LPM CLI does not write because of a conflict.
 A `--dry-run` preview shows neither list.
 
+## Shadcn registries
+
+`lpm add` can install components and blocks from shadcn-compatible registries, track every item in `lpm-sources.json`, and remove them cleanly with [`lpm remove`](/docs/packages/remove).
+
+```bash
+lpm add shadcn:button
+lpm add --shadcn button card dialog
+lpm add shadcn:@magicui/marquee
+lpm add https://ui.shadcn.com/r/styles/new-york/button.json
+lpm add @acme/hero
+```
+
+### Target resolution order
+
+LPM CLI resolves each argument in this order:
+
+1. `@lpm.dev/<owner>.<pkg>` always uses LPM.dev Registry.
+2. `https://...` (or explicit `http://localhost`, `http://127.0.0.1`, or `http://[::1]` for local development) always fetches a shadcn `registry-item.json` URL. Query parameters stay intact during the fetch, and LPM CLI strips them from logs and `lpm-sources.json`.
+3. `shadcn:<item>`, `--shadcn`, or `--from shadcn` resolves against the official `@shadcn` registry or the public shadcn registry directory (`ui.shadcn.com/r/registries.json`).
+4. `@<namespace>/<item>` declared in the project's `components.json` `registries` map resolves as a shadcn item. If `.npmrc` also maps that same scope to a registry, `lpm add` stops and asks you to pass `--from shadcn` or `--from npm`.
+5. Every other name uses npm and your `.npmrc` routing table. Bare names and unconfigured scopes never query the public shadcn directory automatically. If `components.json` exists in the project and npm returns 404 for a bare name, LPM CLI prints a hint for `lpm add shadcn:<name>`.
+
+### Supported item types, environment variables, and styles
+
+- Supported item types are `registry:ui`, `registry:component`, `registry:hook`, `registry:lib`, `registry:block`, `registry:page`, `registry:file`, `registry:item`, and `registry:example`.
+- Project-scaffolding types (`registry:theme`, `registry:style`, `registry:base`, and `registry:font`) are refused with a message that points to `lpm dlx shadcn init`.
+- Each transitive item in `registryDependencies` gets its own tracked entry in `lpm-sources.json` with a `requiredBy` list, so removing one component keeps shared dependencies intact while another item still needs them.
+- If an item declares `envVars`, LPM CLI appends missing keys to `.env.local` and never overwrites keys that already exist.
+- If an item declares `docs`, LPM CLI prints those notes after installation.
+- If an item declares `css`, `cssVars`, or `tailwind` mutations, LPM CLI prints a warning with the exact snippet so you can apply it to your stylesheet or Tailwind configuration.
+
+### Shadcn registry security and `${ENV_VAR}` trust
+
+Every shadcn registry fetch enforces these safety rules:
+
+- Remote registry URLs and transitive `registryDependencies` must use HTTPS. Explicit loopback HTTP (`localhost`, `127.0.0.1`, `[::1]`) is permitted only for direct local development URLs or same-origin loopback registries.
+- Private, loopback, and link-local IP addresses are blocked on remote fetches and HTTP redirects.
+- Authorization headers and URL query parameters are never forwarded across redirects or across origins when resolving `registryDependencies`.
+- `LPM_*` environment variables (such as `LPM_TOKEN`) are refused for any host outside LPM.dev Registry.
+- Graph resolution enforces cycle detection and caps recursion depth at 16, total items at 100, single item JSON size at 5 MiB, total delivered files at 500, and total delivered content at 20 MiB.
+
+A private registry in `components.json` can reference an environment variable such as `${ACME_UI_TOKEN}` in its headers or query parameters.
+Because `components.json` is committed with a repository, LPM CLI never sends an environment variable to a registry host without approval:
+
+- In an interactive terminal, LPM CLI prompts once for each `(origin, environment variable)` pair and saves your approval in `$LPM_HOME/trusted-registry-env.json` with owner-only permissions (`0600` on Unix). Approval is never read from committed repository files.
+- In non-interactive commands (`--yes`, `--json`, or without a terminal), LPM CLI stops unless that pair is already approved in `$LPM_HOME/trusted-registry-env.json` or explicitly granted on the command line with `--allow-registry-env`:
+
+```bash
+lpm add @acme/hero --yes --allow-registry-env ui.acme.com:ACME_UI_TOKEN
+```
+
+For a non-default port, include the port in the authority, such as `127.0.0.1:4567:LOCAL_TOKEN`.
+LPM CLI never prints or stores resolved secret values in logs, error messages, or `lpm-sources.json`.
+
 ## Configuration
 
 [`lpm.json`](/docs/reference/lpm-json) has no source-delivery configuration block.
-The publisher's [`lpm.config.json`](/docs/reference/lpm-config-json) controls questions, file selection, templates, dependency declarations, and import aliases.
+Use [`lpm.toml` `[add.paths]`](/docs/reference/lpm-toml#source-delivery-paths) to set project-wide destination directories for named slots (`ui`, `components`, `hooks`, `lib`, `utils`, `styles`, and `root`).
+The publisher's [`lpm.config.json`](/docs/reference/lpm-config-json) controls questions, file selection, destination slots, templates, dependency declarations, and import aliases.
 A valid file activates this behavior regardless of its optional `type` value.
-Some of its rules need LPM CLI 0.90.0 or newer. Earlier versions refuse a package that uses them. See [Rules that need LPM CLI 0.90.0](/docs/reference/lpm-config-json#rules-that-need-lpm-cli-0900).
+Some of its rules need LPM CLI 0.90.0 or 0.92.0 or newer. Earlier versions refuse a package that uses them. See [Rules that need LPM CLI 0.90.0 or 0.92.0](/docs/reference/lpm-config-json#rules-that-need-lpm-cli-0900-or-0920).
 
-Without `--path`, configured packages detect a destination from the project structure and declared ecosystem.
-Interactive JavaScript commands ask for a destination and offer the detected path as the default.
+For a file rule with a `slot` (or a shadcn registry file), LPM CLI resolves the destination directory in this order:
+
+1. [`lpm.toml` `[add.paths]`](/docs/reference/lpm-toml#source-delivery-paths).
+2. `components.json` `aliases` resolved through `tsconfig.json` or `jsconfig.json` `compilerOptions.paths` (following `extends`).
+3. Framework defaults (Next.js, Vite, Remix, React Router 7, TanStack Start, and Astro).
+4. `--path` (or the project root for the `root` slot).
+
+Without `--path`, configured packages reuse their remembered `installPath` and `slotPaths` from `lpm-sources.json` on updates, or detect a destination from the project structure and declared ecosystem on first install.
+Interactive JavaScript commands ask for a destination when the package has unslotted files and offer the detected path as the default.
 For plain copies, an interactive command also asks for a destination.
 Non-interactive commands require `--path` for plain copies.
 
@@ -91,6 +155,9 @@ The file path of a delivered file is the destination plus the path that the pack
 - A package cannot deliver two files to the same file path. File paths that differ only in letter case count as the same.
 - A file path cannot also be the directory of another file. For example, a package cannot deliver both `ui` and `ui/button.tsx`.
 - Each name that the package gives a file or directory must be one that Windows can create. The rules for these names are below.
+- Sensitive project-root files and directories cannot be written without `--force`. This guard protects manifests and lockfiles (`package.json`, `lpm.toml`, `lpm.json`, `.npmrc`), environment files (`.env`, `.env.*`, except `.env.example`, `.env.sample`, and `.env.template`), TypeScript and framework configurations (`tsconfig.json`, `components.json`, `next.config.*`, `vite.config.*`, `middleware.*`), CI and editor directories (`.github/workflows/*`, `.vscode/`, `.claude/`), `Dockerfile` and `Dockerfile.*`, and `mise` configuration and task directories.
+
+LPM CLI runs static security checks and prints warnings before it writes delivered files to disk.
 
 LPM CLI also refuses other spellings of `.lpm`, `.git`, and the record names.
 These are spellings that a file system or Git reads as the same name:
@@ -137,6 +204,8 @@ Answer them in the package argument, or at the prompts:
 ```bash
 lpm add '@lpm.dev/owner.ui-kit?component=dialog&styling=panda' --yes
 lpm add '@lpm.dev/owner.ui-kit?name=Team%27s+UI&components=dialog%2Cpopover' --yes
+lpm add '@lpm.dev/owner.ui-kit?components+=data-table' --yes
+lpm add '@lpm.dev/owner.ui-kit?components-=popover' --yes
 lpm add '@lpm.dev/owner.ui-kit?components=&withTests=false' --yes
 ```
 
@@ -145,28 +214,33 @@ Encode punctuation in values: `%26` for `&`, `%2B` for `+`, and `%27` for an apo
 A `+` means a space. LPM CLI decodes each key and value once, then rejects malformed escapes or duplicate keys.
 Separate the options of a multi-select with commas.
 A boolean takes `true` or `false`.
-Inline configuration that isn't `key=value` entries exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error. A key that the package doesn't declare, or a value outside its schema, fails with `source_package`, and the error names the declared keys or the accepted values. Neither error repeats the rejected text, which could be a pasted secret.
+For a `multiSelect` field, `?key=a,b` replaces the selection, `?key+=c` adds to the saved selection (starting from empty on a first install), and `?key-=a` removes from the saved selection without removing the whole package.
+You cannot mix `=`, `+=`, and `-=` for the same key in one command.
+If an option declares `requires`, selecting it activates its transitive dependencies automatically. If you pass `?key-=a` while another kept option still requires `a`, LPM CLI keeps `a` and prints a note.
+Inline configuration that is not `key=value`, `key+=value`, or `key-=value` exits `2` with a [`usage`](/docs/reference/exit-codes#usage-errors) error. A key that the package does not declare, or a value outside its schema, fails with `source_package`, and the error names the declared keys or the accepted values. Neither error repeats the rejected text, which can be a pasted secret.
 
 An answer in the package argument wins over a [saved answer](#saved-answers) and the package defaults.
 An empty value, such as `components=`, answers **None**: it selects no option and overrides the saved answer and the default.
 A required question cannot be empty, except a boolean, where an empty value means `false`.
 For a package with `configSchema`, LPM CLI rejects a key that the package does not declare and a value that the question cannot take. Errors do not repeat the value.
 
-In a terminal, `lpm add` asks each question that the package argument does not answer, in the order that `lpm.config.json` declares them:
+In an interactive terminal (where both standard input and standard error are terminals), `lpm add` asks each question that the package argument does not answer, in the order that `lpm.config.json` declares them:
 
 | Question | Prompt | Starts at |
 | --- | --- | --- |
 | Boolean | Yes or no. | The saved answer, else the default, else No. |
 | Single select | A list. An optional question also offers **None**. | The saved answer, else the default. Otherwise **None**, or the first option of a required question. |
-| Multi-select | A checklist. A required question needs at least one option. | The saved answer, else the default. Otherwise every option is ticked, as `--yes` reads the question. |
+| Multi-select (10 or fewer options) | A checklist. A required question needs at least one option. | The saved answer, else the default. Otherwise every option is ticked for an optional field, or empty for a required field. |
+| Multi-select (more than 10 options) | A searchable fuzzy picker. Saved selections show `[installed]`. | The saved answer, else the default, else empty. |
 | String | Text input. A required question asks again after a blank answer. | The saved answer, else the default. Otherwise empty. |
 
 If you keep **None** or leave an optional text blank when the prompt had nothing to start from, the question stays unanswered, as with `--yes`.
-An unanswered question still selects files and dependencies. For example, an unanswered multi-select selects every option. See [Unanswered questions](/docs/reference/lpm-config-json#unanswered-questions).
+An unanswered question still selects files and dependencies. For example, an unanswered small optional multi-select selects every option. See [Unanswered questions](/docs/reference/lpm-config-json#unanswered-questions).
 
 `--yes`, `--json`, and commands without a terminal ask nothing. They use the saved answers, then the package defaults.
 A required question without one of these stops the add before it copies files.
-The exceptions are a required boolean, which is `false`, a required select with one option, which takes it, and a required multi-select, which selects every option.
+A multi-select with more than 10 options and no saved answer or default also stops in unattended mode and names `?key=<items>` so `--yes` does not copy an entire kit by accident.
+The exceptions are a required boolean, which is `false`, and a required single select with one option, which takes it.
 See [Answers and defaults](/docs/reference/lpm-config-json#answers-and-defaults).
 `--yes` does not authorize file overwrites.
 
@@ -201,9 +275,9 @@ If a new version no longer accepts a saved answer, `lpm add` drops it with a war
 A saved answer to a question that the new version no longer asks is dropped.
 [`lpm remove`](/docs/packages/remove) deletes the package's saved answers, and its record unless the record still tracks files that removal kept.
 
-Commit `lpm-sources.json`, so every checkout starts from the same answers.
-While a package in it holds saved answers, the record has `schemaVersion` 2. LPM CLI before 0.90.0 refuses that record in `lpm add` and `lpm remove`; its `lpm install` warns that the package skills the record lists were not restored, and skips them.
-A record without saved answers keeps `schemaVersion` 1, so earlier versions still read it.
+Commit `lpm-sources.json`, so every checkout starts from the same answers and remembered paths.
+`lpm-sources.json` uses the lowest `schemaVersion` that fits its data: `1` for basic records, `2` when saved answers are present, `3` when remembered install or slot paths are present, and `4` when shadcn origin metadata or `requiredBy` edges are present.
+Earlier LPM CLI versions refuse a `schemaVersion` newer than they understand in `lpm add` and `lpm remove`.
 
 `lpm add` reads `lpm-sources.json` before it asks the questions.
 If the file changes while the questions are open, for example after a `git pull` or a branch checkout, the add stops before it changes the project.
@@ -262,9 +336,10 @@ Source delivery also preserves executable permissions on Unix systems. Directori
 
 ```bash
 lpm add @lpm.dev/owner.ui-kit@1.2.0 --yes
+lpm add @lpm.dev/owner.ui-kit @lpm.dev/owner.hooks --yes
+lpm add --shadcn button card dialog --yes
 lpm add @my-co/internal --path src/vendor --dry-run --json
 lpm add @lpm.dev/owner.ui-kit --no-install-deps --yes
-lpm add @lpm.dev/owner.ui-kit --pm auto --yes
 lpm add @lpm.dev/owner.ui-kit --no-skills --yes
 ```
 
@@ -360,6 +435,9 @@ Run a regular add or [`lpm remove`](/docs/packages/remove) to recover first.
 lpm add '@lpm.dev/owner.ui-kit?component=dialog' --path src/components --json
 ```
 
+A single target without transitive `registryDependencies` outputs one flat JSON object.
+When you pass multiple targets, or when a shadcn item resolves transitive `registryDependencies`, `--json` outputs a multi-item envelope with `success`, `items` (one object per delivered item), `total_files_copied`, `total_files_skipped`, `total_dependencies_installed`, optional `dependency_skills`, `warnings`, and `errors`.
+
 `config` lists the answers that the add used, defaults included.
 `dependencies_installed` counts every `package.json` entry that the add wrote: new entries and changed ones.
 A re-run adds the two fields that `--dry-run` reports, and leaves each out when it is empty:
@@ -423,18 +501,9 @@ An entry that the project already has, in `dependencies`, `devDependencies`, `op
 If this package needs at runtime an entry that another source package inserted into `devDependencies`, and the entry did not change since, the add moves it to `dependencies` with its range.
 Each record that lists an entry that the add changed follows the change, so a later add or removal of the other package still matches `package.json`.
 
-### Choose a package manager
+### Install policies and updates
 
-```bash
-lpm add @lpm.dev/owner.ui-kit --pm pnpm --yes
-lpm add @lpm.dev/owner.ui-kit --pm auto --yes
-```
-
-The default is `--pm lpm`.
-`auto` looks for pnpm, Yarn, Bun, then npm lockfiles. Without a recognized lockfile, it selects LPM CLI.
-Other package managers must be available and apply their own dependency and lifecycle-script rules.
-
-With `--pm lpm`, dependencies use the normal [install policies](/docs/packages/install#lifecycle-scripts).
+`lpm add` installs declared dependencies with LPM CLI and uses the project's normal [install policies](/docs/packages/install#lifecycle-scripts).
 The [minimum release age](/docs/packages/install#recently-published-packages) policy also applies to the selected source package.
 Bare dependency names select an eligible version and save the resulting range.
 Explicit ranges remain unchanged and only accept eligible versions within that range.
@@ -465,7 +534,7 @@ lpm add @lpm.dev/owner.ui-kit --skills --yes
 `--no-skills` skips skills once. The configuration command changes the persistent default.
 `--skills` overrides that default once. These controls do not remove existing skills.
 
-With the setting on, `lpm add` also links the reviewed skills of the delivered `@lpm.dev/*` package for agents, as [dependency skills](/docs/packages/dependency-skills#lpmdev-package-skills). When `lpm add` installs dependencies with `--pm lpm`, it reconciles the links that the project's `package.json > lpm > skills` policy allows once, after it commits. JSON output reports the links in `dependency_skills`. `--no-skills` leaves the links as they are.
+With the setting on, `lpm add` also links the reviewed skills of the delivered `@lpm.dev/*` package for agents, as [dependency skills](/docs/packages/dependency-skills#lpmdev-package-skills). When `lpm add` installs dependencies, it reconciles the links that the project's `package.json > lpm > skills` policy allows once, after it commits. JSON output reports the links in `dependency_skills`. `--no-skills` leaves the links as they are.
 
 `lpm-sources.json` records which package's skills an add installed. An online [`lpm install`](/docs/packages/install) in another checkout restores them at the recorded version. If the package is also a direct dependency, the install uses the dependency's version instead.
 [`lpm remove`](/docs/packages/remove) removes the skills unless the package is still a dependency.
@@ -556,7 +625,9 @@ The published schema supplies editor autocomplete through `$schema`.
 | `--no-install-deps` | Skip consumer dependency changes. Still copy Swift source dependencies. |
 | `--skills` | Install package-published skills and link dependency skills for this run, overriding the persistent defaults. |
 | `--no-skills` | Skip automatic package skills and dependency skill links for this run. Conflicts with `--skills`. |
-| `--pm <PM>` | Dependency manager: `lpm`, `npm`, `pnpm`, `yarn`, `bun`, or `auto`. Default: `lpm`. |
+| `--shadcn` | Resolve arguments as shadcn registry items (`@shadcn` or the shadcn registry directory). Conflicts with `--from`. |
+| `--from <ORIGIN>` | Disambiguate target registry source: `auto`, `npm`, or `shadcn`. Default: `auto`. |
+| `--allow-registry-env <HOST:ENV_VAR>` | Allow sending an environment variable to a shadcn registry host without prompting. Repeatable. Use `<host>:<port>:<ENV_VAR>` for non-default ports. |
 | `--alias <ALIAS>` | Override the import alias prefix. |
 | `--target <NAME>` | Add a suffix to the automatic Swift source destination. |
 | `--no-engine-strict` | Warn on root engine mismatches. Also relax dependency checks when LPM CLI installs dependencies. |
