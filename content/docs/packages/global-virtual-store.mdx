@@ -24,6 +24,7 @@ The mode works with packages from npm, LPM.dev Registry, and private registries.
 | Many projects or Git worktrees on one machine use the same packages | `global` |
 | The project runs in CI or is built into a Docker image | `local` |
 | Next.js before 16.5 builds with Turbopack | `local` |
+| The project uses Expo SDK 54 or earlier | `local` |
 | A tool edits files inside `node_modules` | `local`, or `global` with [`lpm.unsharedPackages`](/docs/reference/package-json-lpm#unsharedpackages) |
 
 In CI, the machine is usually empty, so there is no other project to share packages with.
@@ -42,11 +43,15 @@ LPM CLI also writes these items:
 | Path | Purpose |
 | --- | --- |
 | `node_modules/.modules.yaml` | Tells Next.js and Vite where the store is. In a workspace, the root has one too. |
-| `node_modules/.lpm/node_modules/` | Lets packages load dependencies that they do not declare. |
+| `node_modules/.lpm/node_modules/` | Lets packages load dependencies that they do not declare. In a workspace, the root has it for all members. |
 
 Do not edit or commit these files. `lpm install` restores `node_modules/.modules.yaml` if you delete it. LPM CLI removes the file when the project goes back to `local`.
 
 Two projects share a package only when its version, its dependencies, and its peers are the same. If you edit a shared file in `node_modules`, the edit affects each project that uses it. For a lasting change, use [`lpm patch`](/docs/packages/patch). A patch does not change the copy that unpatched projects use.
+
+Projects also share the result of a build script. If one project approves and runs the script of a native package, the others use its output. If the script fails, the other projects keep their packages.
+
+To delete shared packages that no project uses, run [`lpm cache prune`](/docs/packages/cache#prune-unused-packages).
 
 ## Next.js
 
@@ -104,7 +109,7 @@ Set `virtualStore` in the `package.json` of the workspace root. Each member uses
 
 ## Docker and CI
 
-The links point to the LPM home. If you copy only the project folder to another machine or image stage, its packages are missing. Use the `local` store for these installs:
+The links point to the LPM home. If you copy only the project folder to another machine or image stage, its packages are missing. The [standalone output](https://nextjs.org/docs/app/api-reference/config/next-config-js/output) of Next.js is an exception, because it contains the packages that it needs. Use the `local` store for other installs:
 
 ```bash
 lpm ci --virtual-store=local
@@ -148,6 +153,18 @@ The next install links the project again. It does not download packages that the
 ### Next.js cannot find the `next` package
 
 Make sure that `next` is 16.5 or later and that `next.config` contains `turbopackDetectGlobalVirtualStore: true`. Then run `lpm install` to restore `node_modules/.modules.yaml`.
+
+### A build cannot resolve a package that another package imports
+
+Turbopack reports `Module not found: Can't resolve` for a file inside the store. TypeScript reports `TS2307`. The package in the store does not declare the dependency. Declare it with [`packageExtensions`](#undeclared-dependencies). For a prerelease version, use the exact version in the key, such as `better-auth@1.4.0-beta.9`.
+
+### A Turbopack build fails with the Workflow plugin
+
+The Workflow plugin for Next.js generates imports that Turbopack does not follow into a global store. Build with `next build --webpack`, or use the `local` store.
+
+### Expo cannot resolve a module
+
+Metro, the bundler of Expo, reports `Unable to resolve module`. Upgrade to Expo SDK 55 or later, or use the `local` store. Expo SDK 54 and earlier do not read packages outside the project.
 
 ### Vite returns 403 for a file in the store
 
