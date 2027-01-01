@@ -671,19 +671,37 @@ See [Global packages](/docs/packages/global).
 LPM CLI resolves dependencies, downloads missing package data into `~/.lpm/store/`, then links packages into the project.
 Cached package data can be reused across projects.
 
-The default standalone layout is `hoisted`.
-Direct dependencies appear at the project root. LPM CLI does not flatten every transitive dependency into the root `node_modules` directory.
+LPM CLI supports three layouts for `node_modules`:
 
-Workspaces default to `isolated`, which restricts dependency visibility.
-Without an explicit linker choice, incompatible peer requirements also switch an install to `isolated`.
-The lockfile preserves that automatic decision for subsequent installs.
+| Layout | Direct dependencies | Dependencies that a package does not declare |
+| --- | --- | --- |
+| `linked` | Links at `node_modules/<name>` | Packages can load them from a hidden folder. Your own code must declare what it imports. |
+| `isolated` | Links at `node_modules/<name>` | Nobody can load them. |
+| `hoisted` | Folders at `node_modules/<name>` | Everybody can load them if they are at the root, as with npm. |
+
+`linked` is the default for single packages and for workspaces.
+React Native and Expo projects that use Jest default to `hoisted`, because Jest does not transform linked packages there.
 
 ```bash
 lpm install --linker=isolated
 lpm install react --linker=hoisted
 ```
 
+`--strict-hoist` removes the hidden folder from one `linked` install. To remove it for every install, set [`lpm.strictHoist`](/docs/reference/package-json-lpm#stricthoist).
+
 Linker precedence is: CLI flag (`--linker`), `LPM_LINKER`, project `lpm.linker` (or the owning workspace root's `lpm.linker`), user `linker` configuration, then the automatic default.
+
+For `linked` and `isolated` layouts, LPM CLI places the virtual store in project-local `node_modules/.lpm/` by default.
+To share materialized link entries across projects on one machine in `~/.lpm/store/v2/links/`, opt in to the global virtual store:
+
+```bash
+lpm install --virtual-store=global
+```
+
+Virtual store precedence is: CLI flag (`--virtual-store`), `LPM_VIRTUAL_STORE`, project `lpm.virtualStore` (or the owning workspace root's `lpm.virtualStore`), user `virtual-store` configuration, then `local`.
+When a project uses `hoisted`, user-level, environment, and workspace-inherited `virtual-store = "global"` values are ignored.
+Explicitly combining `--linker=hoisted` with `--virtual-store=global`, or setting both in the same `package.json > lpm` block, fails with a configuration error.
+Next.js, Docker, and some other tools need a specific setup. See [Global virtual store](/docs/packages/global-virtual-store).
 
 Project package files are separate from canonical store files.
 Supported filesystems can share their physical storage through copy-on-write. Other filesystems use independent copies.
@@ -1325,7 +1343,10 @@ See [Terminal output](/docs/reference/terminal-output) for output channels and [
 | `--frozen-lockfile` | Require a matching lockfile without changes to either lockfile |
 | `--no-frozen-lockfile` | Disable automatic frozen mode in CI |
 | `--force` | Resolve, download, and link again. Skips platform-incompatible required dependencies on this host while keeping them in `lpm.lock`. Cannot combine with frozen mode |
-| `--linker <isolated\|hoisted>` | Override the package layout for this run (`hoisted` places compatible transitive dependencies flat at `node_modules/<pkg>`; `isolated` uses project-local `node_modules/.lpm/` symlinks) |
+| `--linker <linked\|isolated\|hoisted>` | Override the [package layout](#how-it-works) for this run |
+| `--strict-hoist` | Stop packages from loading dependencies that they do not declare, for this run |
+| `--no-strict-hoist` | Let packages load dependencies that they do not declare, for this run |
+| `--virtual-store <local\|global>` | Choose virtual store placement for `linked` and `isolated` layouts (`local` uses `node_modules/.lpm/`; `global` shares link entries in `~/.lpm/store/v2/links/`). Fails if explicitly combined with `--linker=hoisted` |
 | `--before <TIMESTAMP>` | Restrict registry resolution to versions published on or before an RFC 3339 timestamp or date (for example `2026-06-01`) |
 | `--strict-peer-dependencies` | Fail on missing required peers, mismatches, or conflicting peer requirements |
 | `--no-strict-peer-dependencies` | Use peer warnings instead of strict failures |

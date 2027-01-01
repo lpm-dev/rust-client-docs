@@ -1,0 +1,188 @@
+---
+title: Global virtual store
+description: "Share installed packages between projects on one machine, and configure Next.js, Vite, and Docker for it."
+---
+
+A virtual store is the folder that holds a project's installed packages and the links between them. By default, each project or workspace has its own in `node_modules/.lpm/`. With the global virtual store, projects on one machine share one folder inside the LPM home.
+
+```bash
+lpm install --virtual-store=global
+```
+
+To keep this choice for every developer on the project, set it in `package.json`:
+
+```json
+{ "lpm": { "virtualStore": "global" } }
+```
+
+The mode works with packages from npm, LPM.dev Registry, and private registries.
+
+## When to use it
+
+| Situation | Virtual store |
+| --- | --- |
+| Many projects or Git worktrees on one machine use the same packages | `global` |
+| The project runs in CI or is built into a Docker image | `local` |
+| Next.js before 16.5 builds with Turbopack | `local` |
+| The project uses Expo SDK 54 or earlier | `local` |
+| A tool edits files inside `node_modules` | `local`, or `global` with [`lpm.unsharedPackages`](/docs/reference/package-json-lpm#unsharedpackages) |
+
+In CI, the machine is usually empty, so there is no other project to share packages with.
+
+## What changes in a project
+
+In `global` mode, each link in `node_modules` points to the LPM home instead of the project:
+
+```text
+project/node_modules/react
+  → ~/.lpm/store/v2/links/react@19.3.1+<hash>/node_modules/react
+```
+
+LPM CLI also writes these items:
+
+| Path | Purpose |
+| --- | --- |
+| `node_modules/.modules.yaml` | Tells Next.js and Vite where the store is. In a workspace, the root has one too. |
+| `node_modules/.lpm/node_modules/` | Lets packages load dependencies that they do not declare. In a workspace, the members share `node_modules/.lpm/.global-fallback/` at the root instead. |
+
+Do not edit or commit these files. `lpm install` restores `node_modules/.modules.yaml` if you delete it. LPM CLI removes the file when the project goes back to `local`.
+
+Two projects share a package only when its version, its dependencies, and its peers are the same. If you edit a shared file in `node_modules`, the edit affects each project that uses it. For a lasting change, use [`lpm patch`](/docs/packages/patch). A patch does not change the copy that unpatched projects use.
+
+Each project or workspace gets its own copy of these packages, and of packages that depend on them:
+
+- Packages with an install script
+- Patched packages
+- Folders that the project installs with `file:`
+
+Thus a script that one project runs does not change the packages of another project. If you copy a project folder, run `lpm install` in the copy before you use it. Until then, the copy uses the packages of the original.
+
+To delete shared packages that no project uses, run [`lpm cache prune`](/docs/packages/cache#prune-unused-packages).
+
+## Next.js
+
+Turbopack, the default Next.js bundler, does not read files outside the project unless you permit it. Use Next.js 16.5 or later, and add this experimental option:
+
+```ts title="next.config.ts"
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
+};
+
+export default nextConfig;
+```
+
+If the option is missing, `next build` stops with `Could not find the Next.js package (next/package.json)`. `lpm install` prints a warning when a Next.js project needs the option or a later version.
+
+For an earlier Next.js version, upgrade it or use the `local` store.
+
+## Vite
+
+Vite needs no configuration. Its development server reads the store location from `node_modules/.modules.yaml`. This also applies to frameworks that use Vite, such as React Router, Astro, Nuxt, and SvelteKit.
+
+## Undeclared dependencies
+
+Some packages import a dependency that their `package.json` does not list. Those imports continue to work in Node.js:
+
+| How the code starts | `require` | `import` |
+| --- | --- | --- |
+| [`lpm run`](/docs/dev/run) or [`lpm exec`](/docs/dev/exec) | Yes | Yes, with Node.js 20.6 or later |
+| A command in `node_modules/.bin`, started directly | Yes | No |
+| `node` started directly | No | No |
+
+Bundlers and TypeScript use their own lookup, so they do not find these dependencies. If one of them reports a missing package, declare it with [`packageExtensions`](/docs/reference/package-json-lpm#packageextensions):
+
+```json
+{
+  "lpm": {
+    "packageExtensions": {
+      "broken-plugin@^1.0.0": {
+        "dependencies": { "missing-helper": "^2.0.0" }
+      }
+    }
+  }
+}
+```
+
+Your own source files must always declare the packages that they import. The `isolated` layout and `strictHoist` turn off this support for undeclared dependencies.
+
+## Workspaces
+
+Set `virtualStore` in the `package.json` of the workspace root. Each member uses the value of the root unless it sets its own.
+
+## Docker and CI
+
+The links point to the LPM home. If you copy only the project folder to another machine or image stage, its packages are missing. The [standalone output](https://nextjs.org/docs/app/api-reference/config/next-config-js/output) of Next.js is an exception, because it contains the packages that it needs. Use the `local` store for other installs:
+
+```bash
+lpm ci --virtual-store=local
+```
+
+This flag overrides `package.json`. [`lpm deploy`](/docs/packages/workspaces#lpm-deploy) always uses the `local` store, so you can copy its output. For image patterns, see [Docker deploys](/docs/guides/docker-deploys).
+
+## Choose the mode
+
+LPM CLI uses the first value that it finds:
+
+1. `--virtual-store=local` or `--virtual-store=global` on [`lpm install`](/docs/packages/install) or `lpm ci`.
+2. The [`LPM_VIRTUAL_STORE`](/docs/reference/env-vars) environment variable.
+3. [`lpm.virtualStore`](/docs/reference/package-json-lpm#virtualstore) in the `package.json` of the project, then of the workspace root.
+4. `virtual-store` in [`~/.lpm/config.toml`](/docs/reference/config-toml#virtual-store-precedence).
+5. `local`.
+
+To use the mode for all of your projects, set the user value:
+
+```bash
+lpm config set virtual-store global
+```
+
+The mode applies to the `linked` and `isolated` layouts. The `hoisted` layout has no virtual store. A project that uses it ignores a `global` value from the environment, the workspace root, or the user configuration. If one command or one `package.json` sets both `hoisted` and `global`, the install fails.
+
+`lpm.json` has no field for this option.
+
+## Go back to the local store
+
+Remove the value that you set, then install again:
+
+```bash
+lpm config delete virtual-store
+lpm install
+```
+
+The next install links the project again. It does not download packages that the store already holds.
+
+## Troubleshooting
+
+### Next.js cannot find the `next` package
+
+Make sure that `next` is 16.5 or later and that `next.config` contains `turbopackDetectGlobalVirtualStore: true`. Then run `lpm install` to restore `node_modules/.modules.yaml`.
+
+### A build cannot resolve a package that another package imports
+
+Turbopack reports `Module not found: Can't resolve` for a file inside the store. TypeScript reports `TS2307`. The package in the store does not declare the dependency. Declare it with [`packageExtensions`](#undeclared-dependencies). For a prerelease version, use the exact version in the key, such as `better-auth@1.4.0-beta.9`.
+
+### A Turbopack build fails with the Workflow plugin
+
+The Workflow plugin for Next.js generates imports that Turbopack does not follow into a global store. Build with `next build --webpack`, or use the `local` store.
+
+### Expo cannot resolve a module
+
+Metro, the bundler of Expo, reports `Unable to resolve module`. Upgrade to Expo SDK 55 or later, or use the `local` store. Expo SDK 54 and earlier do not read packages outside the project.
+
+### Vite returns 403 for a file in the store
+
+Vite reports that the file is `outside of Vite serving allow list`. Run `lpm install` at the workspace root, then restart the development server. Vite reads the store location when it starts.
+
+### `lpm run` says that dependencies are out of date
+
+This occurs when you select the mode with the `--virtual-store` flag only. The flag applies to one install, and `lpm run` does not see it. Set `lpm.virtualStore` in `package.json` instead.
+
+## See also
+
+- [Content-addressable store](/docs/packages/content-addressable-store): how LPM CLI stores package content
+- [`lpm install`](/docs/packages/install): layouts and install options
+- [AI-ready monorepos and Git worktrees](/docs/packages/ai-agent-monorepos): parallel checkouts on one machine
+- [`package.json > lpm`](/docs/reference/package-json-lpm): all project options
